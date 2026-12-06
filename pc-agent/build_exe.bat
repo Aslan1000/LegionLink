@@ -28,8 +28,10 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo [3/4] Generating app icon legionlink.ico...
-.venv\Scripts\python.exe -c "from tray_ui import create_tray_icon_image; img = create_tray_icon_image(256); img.save('legionlink.ico', format='ICO', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+echo [3/4] Checking app icon legionlink.ico...
+if not exist "legionlink.ico" (
+    .venv\Scripts\python.exe -c "from tray_ui import create_tray_icon_image; img = create_tray_icon_image(256); img.save('legionlink.ico', format='ICO', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+)
 
 echo [4/4] Building single-file .exe via PyInstaller...
 .venv\Scripts\pyinstaller.exe ^
@@ -40,6 +42,7 @@ echo [4/4] Building single-file .exe via PyInstaller...
     --name "LegionLink" ^
     --icon "legionlink.ico" ^
     --add-data "macros.json;." ^
+    --add-data "legionlink.png;." ^
     --hidden-import "uvicorn.logging" ^
     --hidden-import "uvicorn.loops" ^
     --hidden-import "uvicorn.loops.auto" ^

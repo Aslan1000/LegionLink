@@ -25,14 +25,24 @@ from tray_ui import QRPopupController, TrayApplication, print_console_qr
 
 
 def _setup_logging(verbose: bool = False) -> None:
+    # PyInstaller --noconsole sets sys.stdout / sys.stderr to None, which breaks
+    # uvicorn's default formatter (isatty() check) and print() calls.
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
     level = logging.DEBUG if verbose else logging.INFO
-    handlers: list[logging.Handler] = []
-    if sys.stdout is not None:
-        handlers.append(logging.StreamHandler(sys.stdout))
+    handlers: list[logging.Handler] = [logging.NullHandler()]
+    try:
+        if sys.stdout and sys.stdout.name != os.devnull:
+            handlers = [logging.StreamHandler(sys.stdout)]
+    except Exception:
+        pass
     logging.basicConfig(
         level=level,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        handlers=handlers or [logging.NullHandler()],
+        handlers=handlers,
     )
 
 
@@ -74,6 +84,7 @@ def main() -> None:
         app=ll_server.app,
         host=config_manager.config.host,
         port=config_manager.config.port,
+        log_config=None,
         log_level="warning" if not args.verbose else "info",
         access_log=False,
         ws="websockets",

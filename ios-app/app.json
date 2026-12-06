@@ -43,7 +43,9 @@
         {
           "cameraPermission": "LegionLink использует камеру для сканирования QR-кода подключения к ПК."
         }
-      ]
+      ],
+      "expo-asset",
+      "expo-font"
     ]
   }
 }

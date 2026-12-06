@@ -11,11 +11,19 @@ import qrcode
 from PIL import Image, ImageDraw
 
 from autostart import is_autostart_enabled, toggle_autostart
-from config import APP_NAME, ConfigManager, get_local_ip
+from config import APP_NAME, ConfigManager, get_bundle_dir, get_local_ip
 
 
 def create_tray_icon_image(size: int = 64) -> Image.Image:
-    """Render a crisp Lenovo Legion themed icon (dark obsidian + neon cyan/red emblem)."""
+    """Load custom LegionLink avatar if bundled, otherwise render vector fallback."""
+    avatar_path = get_bundle_dir() / "legionlink.png"
+    if avatar_path.is_file():
+        try:
+            with Image.open(avatar_path) as raw:
+                return raw.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
+        except Exception:
+            pass
+
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
