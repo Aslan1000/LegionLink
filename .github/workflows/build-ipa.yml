@@ -1,0 +1,157 @@
+name: Build Unsigned iOS IPA (LegionLink)
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'ios-app/**'
+      - '.github/workflows/build-ipa.yml'
+  workflow_dispatch:
+
+jobs:
+  build-unsigned-ipa:
+    name: Build LegionLink-unsigned.ipa (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 35
+
+    env:
+      CI: true
+      EXPO_NO_TELEMETRY: 1
+      RCT_NO_LAUNCH_PACKAGER: 1
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Inspect Xcode & CocoaPods environment
+        run: |
+          xcodebuild -version
+          pod --version
+          node -v
+          npm -v
+
+      - name: Install JavaScript dependencies
+        working-directory: ios-app
+        run: npm install --no-audit --no-fund
+
+      - name: Generate native iOS project (Expo Prebuild)
+        working-directory: ios-app
+        run: npx expo prebuild --platform ios --clean --non-interactive
+
+      - name: Disable code signing for all Pod targets (Xcode 16 compatibility)
+        working-directory: ios-app/ios
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          podfile = Path("Podfile")
+          lines = podfile.read_text(encoding="utf-8").splitlines(keepends=True)
+
+          snippet_lines = [
+              "    installer.pods_project.targets.each do |target|\n",
+              "      target.build_configurations.each do |config|\n",
+              "        config.build_settings['CODE_SIGNING_ALLOWED'] = 'NO'\n",
+              "        config.build_settings['CODE_SIGNING_REQUIRED'] = 'NO'\n",
+              "        config.build_settings['CODE_SIGN_IDENTITY'] = ''\n",
+              "        config.build_settings['EXPANDED_CODE_SIGN_IDENTITY'] = ''\n",
+              "      end\n",
+              "    end\n",
+          ]
+
+          full_text = "".join(lines)
+          if "CODE_SIGNING_ALLOWED" not in full_text:
+              post_idx = None
+              post_indent = ""
+              for i, line in enumerate(lines):
+                  m = re.match(r"^(\s*)post_install\s+do\s+\|installer\|", line)
+                  if m:
+                      post_idx = i
+                      post_indent = m.group(1)
+                      break
+
+              if post_idx is not None:
+                  close_idx = None
+                  for j in range(post_idx + 1, len(lines)):
+                      if re.match(rf"^{re.escape(post_indent)}end\s*$", lines[j]):
+                          close_idx = j
+                          break
+                  insert_at = close_idx if close_idx is not None else len(lines)
+                  block = (
+                      f"{post_indent}  installer.pods_project.targets.each do |target|\n"
+                      f"{post_indent}    target.build_configurations.each do |config|\n"
+                      f"{post_indent}      config.build_settings['CODE_SIGNING_ALLOWED'] = 'NO'\n"
+                      f"{post_indent}      config.build_settings['CODE_SIGNING_REQUIRED'] = 'NO'\n"
+                      f"{post_indent}      config.build_settings['CODE_SIGN_IDENTITY'] = ''\n"
+                      f"{post_indent}      config.build_settings['EXPANDED_CODE_SIGN_IDENTITY'] = ''\n"
+                      f"{post_indent}    end\n"
+                      f"{post_indent}  end\n"
+                  )
+                  lines.insert(insert_at, block)
+                  podfile.write_text("".join(lines), encoding="utf-8")
+                  print(f"Patched Podfile inside post_install (line {insert_at}).")
+              else:
+                  lines.append("\npost_install do |installer|\n" + "".join(snippet_lines) + "end\n")
+                  podfile.write_text("".join(lines), encoding="utf-8")
+                  print("Appended post_install block to Podfile.")
+          PY
+
+      - name: Install CocoaPods dependencies
+        working-directory: ios-app/ios
+        run: pod install
+
+      - name: Build unsigned Release .app for iPhone (iphoneos)
+        working-directory: ios-app/ios
+        run: |
+          export NODE_BINARY="$(which node)"
+          WORKSPACE=$(find . -maxdepth 1 -name "*.xcworkspace" | head -n 1)
+          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
+          echo "Building workspace=$WORKSPACE scheme=$SCHEME"
+
+          xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            EXPANDED_CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            build
+
+      - name: Package .app into unsigned .ipa (SideStore / AltStore / TrollStore)
+        working-directory: ios-app
+        run: |
+          APP_PATH=$(find ios/build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "ERROR: Built .app bundle not found!"
+            exit 1
+          fi
+          echo "Found app bundle: $APP_PATH"
+
+          rm -rf ipa_staging LegionLink-unsigned.ipa
+          mkdir -p ipa_staging/Payload
+          cp -R "$APP_PATH" ipa_staging/Payload/
+
+          # Strip any stale signature metadata so SideStore/AltStore/TrollStore sign cleanly
+          find ipa_staging/Payload -name "_CodeSignature" -type d -exec rm -rf {} +
+
+          (cd ipa_staging && zip -r -y ../LegionLink-unsigned.ipa Payload)
+          ls -lh LegionLink-unsigned.ipa
+
+      - name: Upload unsigned .ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LegionLink-unsigned-ipa
+          path: ios-app/LegionLink-unsigned.ipa
+          retention-days: 30
+          if-no-files-found: error

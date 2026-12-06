@@ -1,0 +1,27 @@
+# Core HTTP / WebSocket server
+fastapi>=0.115.0,<1.0.0
+uvicorn[standard]>=0.32.0,<1.0.0
+websockets>=13.0,<16.0
+
+# System & hardware telemetry
+psutil>=6.0.0
+nvidia-ml-py>=12.560.30
+WMI>=1.5.1; sys_platform == "win32"
+pywin32>=306; sys_platform == "win32"
+
+# Windows Core Audio (exact volume & mute control)
+pycaw>=20240210; sys_platform == "win32"
+comtypes>=1.4.8; sys_platform == "win32"
+
+# System tray, QR code, screenshots & remote desktop stream
+pystray>=0.19.5
+Pillow>=10.4.0
+qrcode[pil]>=7.4.2
+mss>=9.0.1
+
+# Custom hotkeys / macros
+PyAutoGUI>=0.9.54
+keyboard>=0.13.5
+
+# Optional packaging (used by build_exe.bat)
+pyinstaller>=6.10.0

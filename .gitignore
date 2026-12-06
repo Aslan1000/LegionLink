@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+pc-agent/build/
+pc-agent/dist/
+pc-agent/*.spec
+pc-agent/config.json
+
+# Node / Expo / React Native
+ios-app/node_modules/
+ios-app/.expo/
+ios-app/ios/
+ios-app/android/
+ios-app/dist/
+ios-app/web-build/
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.orig.*
+*.ipa
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+push_to_github.bat

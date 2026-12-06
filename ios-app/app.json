@@ -1,0 +1,49 @@
+{
+  "expo": {
+    "name": "LegionLink",
+    "slug": "legionlink",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#0B0D12",
+    "newArchEnabled": false,
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0B0D12"
+    },
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.legionlink.mobile",
+      "buildNumber": "1",
+      "infoPlist": {
+        "NSCameraUsageDescription": "LegionLink использует камеру для сканирования QR-кода подключения к ПК.",
+        "NSLocalNetworkUsageDescription": "LegionLink использует локальную Wi-Fi сеть для получения телеметрии и управления ноутбуком Lenovo Legion.",
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true,
+          "NSAllowsArbitraryLoads": true
+        },
+        "UIUserInterfaceStyle": "Dark"
+      }
+    },
+    "android": {
+      "package": "com.legionlink.mobile",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#0B0D12"
+      },
+      "permissions": [
+        "android.permission.CAMERA"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "LegionLink использует камеру для сканирования QR-кода подключения к ПК."
+        }
+      ]
+    ]
+  }
+}

@@ -1,0 +1,118 @@
+{
+  "macros": [
+    {
+      "id": "roblox_studio",
+      "label": "Roblox Studio",
+      "subtitle": "Запуск IDE",
+      "icon": "cube-outline",
+      "color": "#00D4FF",
+      "type": "app",
+      "app_key": "roblox_studio",
+      "path": "",
+      "fallback_uri": "roblox-studio:"
+    },
+    {
+      "id": "blender",
+      "label": "Blender",
+      "subtitle": "3D-редактор",
+      "icon": "layers-outline",
+      "color": "#FF7A00",
+      "type": "app",
+      "app_key": "blender",
+      "path": ""
+    },
+    {
+      "id": "discord",
+      "label": "Discord",
+      "subtitle": "Голос и чат",
+      "icon": "headset-outline",
+      "color": "#5865F2",
+      "type": "app",
+      "app_key": "discord",
+      "path": "",
+      "fallback_uri": "discord://"
+    },
+    {
+      "id": "screenshot_save",
+      "label": "Скриншот",
+      "subtitle": "В Pictures",
+      "icon": "camera-outline",
+      "color": "#10B981",
+      "type": "screenshot",
+      "mode": "save",
+      "all_screens": false
+    },
+    {
+      "id": "snip_tool",
+      "label": "Ножницы",
+      "subtitle": "Win+Shift+S",
+      "icon": "crop-outline",
+      "color": "#38BDF8",
+      "type": "hotkey",
+      "keys": ["win", "shift", "s"]
+    },
+    {
+      "id": "task_manager",
+      "label": "Диспетчер",
+      "subtitle": "Ctrl+Shift+Esc",
+      "icon": "pulse-outline",
+      "color": "#FF2A4B",
+      "type": "hotkey",
+      "keys": ["ctrl", "shift", "esc"]
+    },
+    {
+      "id": "show_desktop",
+      "label": "Рабочий стол",
+      "subtitle": "Win+D",
+      "icon": "desktop-outline",
+      "color": "#8B5CF6",
+      "type": "hotkey",
+      "keys": ["win", "d"]
+    },
+    {
+      "id": "alt_tab",
+      "label": "Окна",
+      "subtitle": "Alt+Tab",
+      "icon": "browsers-outline",
+      "color": "#3B82F6",
+      "type": "hotkey",
+      "keys": ["alt", "tab"]
+    },
+    {
+      "id": "copy",
+      "label": "Копировать",
+      "subtitle": "Ctrl+C",
+      "icon": "copy-outline",
+      "color": "#06B6D4",
+      "type": "hotkey",
+      "keys": ["ctrl", "c"]
+    },
+    {
+      "id": "paste",
+      "label": "Вставить",
+      "subtitle": "Ctrl+V",
+      "icon": "clipboard-outline",
+      "color": "#14B8A6",
+      "type": "hotkey",
+      "keys": ["ctrl", "v"]
+    },
+    {
+      "id": "undo",
+      "label": "Отмена",
+      "subtitle": "Ctrl+Z",
+      "icon": "arrow-undo-outline",
+      "color": "#F59E0B",
+      "type": "hotkey",
+      "keys": ["ctrl", "z"]
+    },
+    {
+      "id": "explorer",
+      "label": "Проводник",
+      "subtitle": "Win+E",
+      "icon": "folder-open-outline",
+      "color": "#EC4899",
+      "type": "hotkey",
+      "keys": ["win", "e"]
+    }
+  ]
+}
