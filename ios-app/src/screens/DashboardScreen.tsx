@@ -89,10 +89,13 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onOpenConnect 
     >
       {/* Top Bar */}
       <View style={styles.header}>
-        <View style={styles.headerLeft}>
-          <Text style={styles.hostTitle} numberOfLines={1}>
-            {hostName}
-          </Text>
+        <Pressable onPress={onOpenConnect} style={styles.headerLeft}>
+          <View style={styles.hostSwitcherRow}>
+            <Text style={styles.hostTitle} numberOfLines={1}>
+              {hostName}
+            </Text>
+            <Ionicons name="chevron-down" size={16} color={COLORS.cyan} />
+          </View>
           <View style={styles.modeTagRow}>
             <View style={[styles.modeDot, { backgroundColor: activeModeMeta.color }]} />
             <Text style={[styles.modeTagText, { color: activeModeMeta.color }]}>
@@ -102,7 +105,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onOpenConnect 
               <Text style={styles.hzPill}> · {display.refresh_rate_hz} Гц</Text>
             ) : null}
           </View>
-        </View>
+        </Pressable>
 
         <StatusBadge status={status} latencyMs={latencyMs} onPress={onOpenConnect} />
       </View>
@@ -333,6 +336,11 @@ const styles = StyleSheet.create({
     marginBottom: 2,
   },
   headerLeft: { flex: 1 },
+  hostSwitcherRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
   hostTitle: {
     color: COLORS.textPrimary,
     fontSize: 20,

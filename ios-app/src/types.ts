@@ -4,12 +4,14 @@ export type ConnectionMode = 'auto' | 'lan' | 'internet';
 export type TransportType = 'lan' | 'internet';
 
 export interface PCProfile {
+  id?: string;
   ip: string;
   port: number;
   token: string;
   name?: string;
   remoteUrl?: string;
   mode?: ConnectionMode;
+  lastConnectedAt?: number;
 }
 
 export interface CpuTelemetry {

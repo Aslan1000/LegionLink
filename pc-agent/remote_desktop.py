@@ -7,6 +7,7 @@ import ctypes
 import ctypes.wintypes as wintypes
 import io
 import sys
+import threading
 import time
 from typing import Any, Optional
 
@@ -277,24 +278,31 @@ class RemoteDesktopController:
 
     def __init__(self) -> None:
         self._last_monitor_rect: dict[str, int] = {"left": 0, "top": 0, "width": 1920, "height": 1080}
+        self._tls = threading.local()
+
+    def _get_mss(self):
+        sct = getattr(self._tls, "sct", None)
+        if sct is None:
+            import mss
+
+            sct = mss.mss()
+            self._tls.sct = sct
+        return sct
 
     def list_monitors(self) -> list[dict[str, int]]:
         try:
-            import mss
-
-            with mss.mss() as sct:
-                # monitors[0] is the virtual combined screen; monitors[1:] are physical displays
-                mons = sct.monitors[1:] if len(sct.monitors) > 1 else sct.monitors
-                return [
-                    {
-                        "index": idx + 1,
-                        "left": int(m["left"]),
-                        "top": int(m["top"]),
-                        "width": int(m["width"]),
-                        "height": int(m["height"]),
-                    }
-                    for idx, m in enumerate(mons)
-                ]
+            sct = self._get_mss()
+            mons = sct.monitors[1:] if len(sct.monitors) > 1 else sct.monitors
+            return [
+                {
+                    "index": idx + 1,
+                    "left": int(m["left"]),
+                    "top": int(m["top"]),
+                    "width": int(m["width"]),
+                    "height": int(m["height"]),
+                }
+                for idx, m in enumerate(mons)
+            ]
         except Exception:
             if sys.platform == "win32":
                 w = ctypes.windll.user32.GetSystemMetrics(0)
@@ -305,34 +313,33 @@ class RemoteDesktopController:
     def capture_jpeg_frame(
         self,
         monitor_index: int = 1,
-        max_width: int = 960,
-        quality: int = 58,
+        max_width: int = 860,
+        quality: int = 52,
         draw_cursor: bool = True,
     ) -> Optional[dict[str, Any]]:
-        """Capture one monitor frame, optionally draw the cursor, resize and encode as JPEG base64."""
+        """High-speed capture via persistent thread-local mss, cursor overlay, and fast JPEG encode."""
         max_width = max(360, min(1600, int(max_width)))
         quality = max(25, min(90, int(quality)))
 
         img: Optional[Image.Image] = None
         rect = {"left": 0, "top": 0, "width": 1920, "height": 1080}
 
-        # 1. Fast path: mss
+        # 1. Fast path: persistent thread-local mss (avoids GDI context recreation per frame)
         try:
-            import mss
-
-            with mss.mss() as sct:
-                idx = max(1, min(int(monitor_index), len(sct.monitors) - 1))
-                mon = sct.monitors[idx]
-                rect = {
-                    "left": int(mon["left"]),
-                    "top": int(mon["top"]),
-                    "width": int(mon["width"]),
-                    "height": int(mon["height"]),
-                }
-                raw = sct.grab(mon)
-                img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+            sct = self._get_mss()
+            idx = max(1, min(int(monitor_index), len(sct.monitors) - 1))
+            mon = sct.monitors[idx]
+            rect = {
+                "left": int(mon["left"]),
+                "top": int(mon["top"]),
+                "width": int(mon["width"]),
+                "height": int(mon["height"]),
+            }
+            raw = sct.grab(mon)
+            img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
         except Exception:
-            # 2. Fallback: Pillow ImageGrab
+            # Reset broken mss handle and fallback to Pillow ImageGrab
+            self._tls.sct = None
             try:
                 from PIL import ImageGrab
 
@@ -348,7 +355,7 @@ class RemoteDesktopController:
         self._last_monitor_rect = rect
         src_w, src_h = img.width, img.height
 
-        # Resize keeping aspect ratio
+        # Resize keeping aspect ratio (BILINEAR is fast in C and keeps text legible)
         if src_w > max_width:
             scale = max_width / float(src_w)
             out_w = max_width
@@ -366,7 +373,6 @@ class RemoteDesktopController:
                 cy = (pos[1] - rect["top"]) * scale
                 if 0 <= cx <= out_w and 0 <= cy <= out_h:
                     draw = ImageDraw.Draw(img)
-                    # Classic arrow polygon with dark outline & bright cyan fill
                     pts = [
                         (cx, cy),
                         (cx, cy + 16),
@@ -379,7 +385,7 @@ class RemoteDesktopController:
                     draw.polygon(pts, fill="#00D4FF", outline="#0B0D12")
 
         buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=quality, subsampling="4:2:0")
+        img.save(buf, format="JPEG", quality=quality, subsampling="4:2:0", optimize=False)
         b64 = base64.b64encode(buf.getvalue()).decode("ascii")
 
         return {

@@ -20,7 +20,9 @@ import {
   TransportType,
 } from '../types';
 
-const STORAGE_KEY_PROFILE = '@legionlink:last_profile_v1';
+const STORAGE_KEY_LEGACY = '@legionlink:last_profile_v1';
+const STORAGE_KEY_PROFILES = '@legionlink:saved_profiles_v2';
+const STORAGE_KEY_ACTIVE_ID = '@legionlink:active_profile_id_v2';
 
 const DEFAULT_MACROS: MacroItem[] = [
   { id: 'roblox_studio', label: 'Roblox Studio', subtitle: 'Запуск IDE', icon: 'cube-outline', color: '#00D4FF', type: 'app', app_key: 'roblox_studio' },
@@ -36,6 +38,30 @@ const DEFAULT_MACROS: MacroItem[] = [
   { id: 'undo', label: 'Отмена', subtitle: 'Ctrl+Z', icon: 'arrow-undo-outline', color: '#F59E0B', type: 'hotkey', keys: ['ctrl', 'z'] },
   { id: 'explorer', label: 'Проводник', subtitle: 'Win+E', icon: 'folder-open-outline', color: '#EC4899', type: 'hotkey', keys: ['win', 'e'] },
 ];
+
+function makeProfileId(): string {
+  return `pc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function normalizeProfile(raw: PCProfile): PCProfile {
+  return {
+    id: raw.id || makeProfileId(),
+    ip: (raw.ip || '').trim(),
+    port: Number(raw.port) || 8765,
+    token: (raw.token || '').trim(),
+    name: raw.name?.trim() || undefined,
+    remoteUrl: raw.remoteUrl?.trim().replace(/\/+$/, '') || undefined,
+    mode: raw.mode || 'auto',
+    lastConnectedAt: raw.lastConnectedAt || Date.now(),
+  };
+}
+
+function isSamePc(a: PCProfile, b: PCProfile): boolean {
+  if (a.id && b.id && a.id === b.id) return true;
+  if (a.ip && b.ip && a.ip === b.ip && (a.port || 8765) === (b.port || 8765)) return true;
+  if (a.remoteUrl && b.remoteUrl && a.remoteUrl === b.remoteUrl) return true;
+  return false;
+}
 
 export function buildWsEndpoint(
   profile: PCProfile,
@@ -66,7 +92,6 @@ export function buildWsEndpoint(
 
   const host = (profile.ip || '').trim();
   if (!host) return null;
-  // If user pasted an https:// or trycloudflare URL into the IP box directly
   if (host.startsWith('https://') || host.startsWith('wss://') || host.includes('trycloudflare.com')) {
     const clean = host.replace(/^https?:\/\//i, '').replace(/^wss?:\/\//i, '').replace(/\/+$/, '');
     return `wss://${clean}${path}?${qs}`;
@@ -80,6 +105,7 @@ interface LegionContextValue {
   errorMessage: string | null;
   profile: PCProfile | null;
   savedProfile: PCProfile | null;
+  savedProfiles: PCProfile[];
   hostName: string;
   latencyMs: number | null;
   telemetry: TelemetrySnapshot | null;
@@ -89,6 +115,7 @@ interface LegionContextValue {
   toast: ToastMessage | null;
   connect: (profile: PCProfile) => Promise<void>;
   disconnect: () => void;
+  removeProfile: (id: string) => Promise<void>;
   forgetSavedProfile: () => Promise<void>;
   sendCommand: (action: string, params?: Record<string, unknown>, silent?: boolean) => boolean;
   fetchInstalledApps: (force?: boolean) => void;
@@ -105,7 +132,7 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [activeTransport, setActiveTransport] = useState<TransportType>('lan');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [profile, setProfile] = useState<PCProfile | null>(null);
-  const [savedProfile, setSavedProfile] = useState<PCProfile | null>(null);
+  const [savedProfiles, setSavedProfiles] = useState<PCProfile[]>([]);
   const [hostName, setHostName] = useState<string>('Lenovo Legion');
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
@@ -116,6 +143,7 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const wsRef = useRef<WebSocket | null>(null);
   const activeProfileRef = useRef<PCProfile | null>(null);
+  const savedProfilesRef = useRef<PCProfile[]>([]);
   const activeTransportRef = useRef<TransportType>('lan');
   const manualCloseRef = useRef<boolean>(false);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -148,11 +176,32 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, []);
 
-  const persistProfile = useCallback((updated: PCProfile) => {
-    activeProfileRef.current = updated;
-    setProfile(updated);
-    setSavedProfile(updated);
-    AsyncStorage.setItem(STORAGE_KEY_PROFILE, JSON.stringify(updated)).catch(() => {});
+  const upsertSavedProfile = useCallback((candidate: PCProfile): PCProfile => {
+    const existing = savedProfilesRef.current.find((p) => isSamePc(p, candidate));
+    const merged: PCProfile = normalizeProfile({
+      ...existing,
+      ...candidate,
+      id: candidate.id || existing?.id || makeProfileId(),
+      name: candidate.name || existing?.name,
+      remoteUrl: candidate.remoteUrl || existing?.remoteUrl,
+      lastConnectedAt: Date.now(),
+    });
+
+    const nextList = [
+      merged,
+      ...savedProfilesRef.current.filter((p) => p.id !== merged.id),
+    ].slice(0, 20);
+
+    savedProfilesRef.current = nextList;
+    activeProfileRef.current = merged;
+    setSavedProfiles(nextList);
+    setProfile(merged);
+
+    AsyncStorage.setItem(STORAGE_KEY_PROFILES, JSON.stringify(nextList)).catch(() => {});
+    if (merged.id) {
+      AsyncStorage.setItem(STORAGE_KEY_ACTIVE_ID, merged.id).catch(() => {});
+    }
+    return merged;
   }, []);
 
   const openSocket = useCallback(
@@ -177,7 +226,6 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setStatus('connecting');
       setErrorMessage(null);
 
-      // Decide transport: forced -> user mode -> LAN first (or internet if no LAN IP)
       const mode = target.mode || 'auto';
       let transport: TransportType = forcedTransport || (mode === 'internet' ? 'internet' : 'lan');
       if (transport === 'lan' && !target.ip.trim() && target.remoteUrl?.trim()) {
@@ -206,7 +254,6 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       wsRef.current = ws;
       let opened = false;
 
-      // Fast failover: in Auto mode, if LAN doesn't connect in 2.8s and remoteUrl exists, switch to Internet!
       if (mode === 'auto' && transport === 'lan' && target.remoteUrl?.trim()) {
         connectTimeoutRef.current = setTimeout(() => {
           if (!opened && !manualCloseRef.current && wsRef.current === ws) {
@@ -248,25 +295,24 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         try {
           const msg = JSON.parse(String(event.data));
           if (msg.type === 'hello') {
-            if (msg.host) setHostName(String(msg.host));
+            const cur = activeProfileRef.current || target;
+            const resolvedName = cur.name || (msg.host ? String(msg.host) : 'Lenovo Legion');
+            setHostName(resolvedName);
             if (Array.isArray(msg.macros) && msg.macros.length > 0) {
               setMacros(msg.macros);
             }
-            const cur = activeProfileRef.current || target;
-            const enriched: PCProfile = {
+            upsertSavedProfile({
               ...cur,
-              name: msg.host ? String(msg.host) : cur.name,
+              name: resolvedName,
               remoteUrl: msg.remote_url ? String(msg.remote_url) : cur.remoteUrl,
-            };
-            persistProfile(enriched);
+            });
           } else if (msg.type === 'telemetry' && msg.data) {
             const snap = msg.data as TelemetrySnapshot;
             setTelemetry(snap);
-            // Auto-sync newly ready Cloudflare tunnel URL while connected on Wi-Fi!
             const liveRemote = snap.system?.remote_url;
             const cur = activeProfileRef.current;
             if (liveRemote && cur && cur.remoteUrl !== liveRemote) {
-              persistProfile({ ...cur, remoteUrl: liveRemote });
+              upsertSavedProfile({ ...cur, remoteUrl: liveRemote });
             }
           } else if (msg.type === 'macros_updated' && Array.isArray(msg.macros)) {
             setMacros(msg.macros);
@@ -309,7 +355,6 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       ws.onerror = () => {
         if (!manualCloseRef.current && !opened) {
-          // If LAN failed immediately in Auto mode, jump straight to Internet tunnel!
           if (mode === 'auto' && transport === 'lan' && target.remoteUrl?.trim()) {
             return;
           }
@@ -340,7 +385,6 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           return;
         }
 
-        // Immediate failover from LAN -> Internet if LAN failed before opening
         if (!opened && mode === 'auto' && transport === 'lan' && target.remoteUrl?.trim()) {
           openSocket(target, 'internet');
           return;
@@ -349,7 +393,6 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setStatus('connecting');
         const delay = Math.min(5000, 1800 + retryCountRef.current * 900);
         retryCountRef.current += 1;
-        // Alternate LAN <-> Internet in Auto mode during retries
         const nextTransport: TransportType =
           mode === 'auto' && target.ip.trim() && target.remoteUrl?.trim()
             ? transport === 'lan'
@@ -364,23 +407,17 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }, delay);
       };
     },
-    [clearTimers, persistProfile, showToast]
+    [clearTimers, showToast, upsertSavedProfile]
   );
 
   const connect = useCallback(
     async (newProfile: PCProfile) => {
-      const cleaned: PCProfile = {
-        ip: (newProfile.ip || '').trim(),
-        port: Number(newProfile.port) || 8765,
-        token: (newProfile.token || '').trim(),
-        name: newProfile.name?.trim() || undefined,
-        remoteUrl: newProfile.remoteUrl?.trim().replace(/\/+$/, '') || undefined,
-        mode: newProfile.mode || 'auto',
-      };
-      persistProfile(cleaned);
-      openSocket(cleaned);
+      const saved = upsertSavedProfile(newProfile);
+      setTelemetry(null);
+      setInstalledApps([]);
+      openSocket(saved);
     },
-    [openSocket, persistProfile]
+    [openSocket, upsertSavedProfile]
   );
 
   const disconnect = useCallback(() => {
@@ -398,12 +435,35 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setLatencyMs(null);
   }, [clearTimers]);
 
+  const removeProfile = useCallback(
+    async (id: string) => {
+      if (activeProfileRef.current?.id === id) {
+        disconnect();
+        activeProfileRef.current = null;
+        setProfile(null);
+        setTelemetry(null);
+      }
+      const next = savedProfilesRef.current.filter((p) => p.id !== id);
+      savedProfilesRef.current = next;
+      setSavedProfiles(next);
+      await AsyncStorage.setItem(STORAGE_KEY_PROFILES, JSON.stringify(next)).catch(() => {});
+      showToast('ПК удалён из списка', true);
+    },
+    [disconnect, showToast]
+  );
+
   const forgetSavedProfile = useCallback(async () => {
     disconnect();
-    setSavedProfile(null);
+    savedProfilesRef.current = [];
+    activeProfileRef.current = null;
+    setSavedProfiles([]);
     setProfile(null);
     setTelemetry(null);
-    await AsyncStorage.removeItem(STORAGE_KEY_PROFILE).catch(() => {});
+    await AsyncStorage.multiRemove([
+      STORAGE_KEY_PROFILES,
+      STORAGE_KEY_ACTIVE_ID,
+      STORAGE_KEY_LEGACY,
+    ]).catch(() => {});
   }, [disconnect]);
 
   const sendCommand = useCallback(
@@ -469,15 +529,44 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     []
   );
 
+  // Load saved PC list (with seamless migration from legacy single-profile storage)
   useEffect(() => {
     let mounted = true;
-    AsyncStorage.getItem(STORAGE_KEY_PROFILE)
-      .then((raw) => {
-        if (!mounted || !raw) return;
-        const parsed = JSON.parse(raw) as PCProfile;
-        if ((parsed?.ip || parsed?.remoteUrl) && parsed?.token) {
-          setSavedProfile(parsed);
-          openSocket(parsed);
+    Promise.all([
+      AsyncStorage.getItem(STORAGE_KEY_PROFILES),
+      AsyncStorage.getItem(STORAGE_KEY_ACTIVE_ID),
+      AsyncStorage.getItem(STORAGE_KEY_LEGACY),
+    ])
+      .then(([rawList, activeId, rawLegacy]) => {
+        if (!mounted) return;
+        let list: PCProfile[] = [];
+        if (rawList) {
+          try {
+            const parsed = JSON.parse(rawList);
+            if (Array.isArray(parsed)) {
+              list = parsed.map((p) => normalizeProfile(p as PCProfile));
+            }
+          } catch {
+            // ignore
+          }
+        }
+        if (list.length === 0 && rawLegacy) {
+          try {
+            const legacy = JSON.parse(rawLegacy) as PCProfile;
+            if ((legacy?.ip || legacy?.remoteUrl) && legacy?.token) {
+              list = [normalizeProfile(legacy)];
+              AsyncStorage.setItem(STORAGE_KEY_PROFILES, JSON.stringify(list)).catch(() => {});
+            }
+          } catch {
+            // ignore
+          }
+        }
+
+        if (list.length > 0) {
+          savedProfilesRef.current = list;
+          setSavedProfiles(list);
+          const initial = list.find((p) => p.id === activeId) || list[0];
+          openSocket(initial);
         }
       })
       .catch(() => {});
@@ -490,6 +579,8 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   }, [clearTimers, openSocket]);
 
+  const savedProfile = savedProfiles[0] || null;
+
   const value = useMemo<LegionContextValue>(
     () => ({
       status,
@@ -497,6 +588,7 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       errorMessage,
       profile,
       savedProfile,
+      savedProfiles,
       hostName,
       latencyMs,
       telemetry,
@@ -506,6 +598,7 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       toast,
       connect,
       disconnect,
+      removeProfile,
       forgetSavedProfile,
       sendCommand,
       fetchInstalledApps,
@@ -520,6 +613,7 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       errorMessage,
       profile,
       savedProfile,
+      savedProfiles,
       hostName,
       latencyMs,
       telemetry,
@@ -529,6 +623,7 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       toast,
       connect,
       disconnect,
+      removeProfile,
       forgetSavedProfile,
       sendCommand,
       fetchInstalledApps,

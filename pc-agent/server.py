@@ -212,37 +212,51 @@ class LegionLinkServer:
                 return
 
             self.rate_limiter.reset(client_ip)
+            raw_mode = websocket.query_params.get("raw", "0") == "1"
             state: dict[str, Any] = {
-                "fps": max(2, min(20, int(websocket.query_params.get("fps", "10")))),
-                "quality": max(25, min(90, int(websocket.query_params.get("quality", "58")))),
-                "width": max(360, min(1600, int(websocket.query_params.get("width", "960")))),
+                "fps": max(2, min(60, int(websocket.query_params.get("fps", "30")))),
+                "quality": max(25, min(90, int(websocket.query_params.get("quality", "52")))),
+                "width": max(360, min(1600, int(websocket.query_params.get("width", "860")))),
                 "monitor": max(1, int(websocket.query_params.get("monitor", "1"))),
                 "paused": False,
                 "cursor": True,
             }
-            ready_event = asyncio.Event()
-            ready_event.set()
+            # Pipelined 2-frame sliding credit window: keeps next frame in-flight while iPhone renders!
+            in_flight = 0
+            max_in_flight = 2
+            credit_event = asyncio.Event()
+            credit_event.set()
             closed_event = asyncio.Event()
+            last_res: tuple[int, int] = (0, 0)
+
+            # Dedicated single-thread executor so persistent thread-local mss stays pinned to 1 thread
+            from concurrent.futures import ThreadPoolExecutor
+
+            capture_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="LegionLink-Cap")
+            loop = asyncio.get_running_loop()
 
             # Send available monitor list immediately
-            monitors = await asyncio.to_thread(self.remote_desktop.list_monitors)
+            monitors = await loop.run_in_executor(capture_pool, self.remote_desktop.list_monitors)
             await websocket.send_json({"type": "monitors", "monitors": monitors})
 
             async def _sender_loop() -> None:
+                nonlocal in_flight, last_res
                 while not closed_event.is_set() and not self._stop_event.is_set():
                     if state["paused"]:
-                        await asyncio.sleep(0.15)
+                        await asyncio.sleep(0.1)
                         continue
 
                     t0 = time.monotonic()
-                    try:
-                        # Backpressure: wait for previous frame ACK (up to 0.35s)
-                        await asyncio.wait_for(ready_event.wait(), timeout=0.35)
-                    except asyncio.TimeoutError:
-                        pass
-                    ready_event.clear()
+                    if in_flight >= max_in_flight:
+                        credit_event.clear()
+                        try:
+                            await asyncio.wait_for(credit_event.wait(), timeout=0.22)
+                        except asyncio.TimeoutError:
+                            # Recover gracefully if an ACK was dropped
+                            in_flight = 0
 
-                    frame = await asyncio.to_thread(
+                    frame = await loop.run_in_executor(
+                        capture_pool,
                         self.remote_desktop.capture_jpeg_frame,
                         state["monitor"],
                         state["width"],
@@ -251,7 +265,21 @@ class LegionLinkServer:
                     )
                     if frame is not None:
                         try:
-                            await websocket.send_json({"type": "frame", **frame})
+                            cur_res = (int(frame["src_width"]), int(frame["src_height"]))
+                            if raw_mode:
+                                if cur_res != last_res:
+                                    last_res = cur_res
+                                    await websocket.send_json({
+                                        "type": "meta",
+                                        "src_width": cur_res[0],
+                                        "src_height": cur_res[1],
+                                        "monitor": frame["monitor"],
+                                    })
+                                # Zero-JSON-overhead frame packet!
+                                await websocket.send_text("F|" + frame["data"])
+                            else:
+                                await websocket.send_json({"type": "frame", **frame})
+                            in_flight = min(max_in_flight, in_flight + 1)
                         except Exception:
                             closed_event.set()
                             break
@@ -263,9 +291,14 @@ class LegionLinkServer:
                         await asyncio.sleep(wait_rem)
 
             async def _receiver_loop() -> None:
+                nonlocal in_flight
                 try:
                     while not closed_event.is_set():
                         raw = await websocket.receive_text()
+                        if raw == "R":
+                            in_flight = max(0, in_flight - 1)
+                            credit_event.set()
+                            continue
                         try:
                             msg = json.loads(raw)
                         except json.JSONDecodeError:
@@ -273,10 +306,11 @@ class LegionLinkServer:
 
                         mtype = msg.get("type")
                         if mtype == "ready":
-                            ready_event.set()
+                            in_flight = max(0, in_flight - 1)
+                            credit_event.set()
                         elif mtype == "config":
                             if "fps" in msg:
-                                state["fps"] = max(2, min(20, int(msg["fps"])))
+                                state["fps"] = max(2, min(60, int(msg["fps"])))
                             if "quality" in msg:
                                 state["quality"] = max(25, min(90, int(msg["quality"])))
                             if "width" in msg:
@@ -287,7 +321,8 @@ class LegionLinkServer:
                                 state["paused"] = bool(msg["paused"])
                             if "cursor" in msg:
                                 state["cursor"] = bool(msg["cursor"])
-                            ready_event.set()
+                            in_flight = 0
+                            credit_event.set()
                         elif mtype == "input":
                             if not self._verify_token(msg.get("token")):
                                 continue
@@ -298,7 +333,7 @@ class LegionLinkServer:
                     pass
                 finally:
                     closed_event.set()
-                    ready_event.set()
+                    credit_event.set()
 
             sender_task = asyncio.create_task(_sender_loop())
             receiver_task = asyncio.create_task(_receiver_loop())
@@ -311,6 +346,7 @@ class LegionLinkServer:
                 closed_event.set()
                 sender_task.cancel()
                 receiver_task.cancel()
+                capture_pool.shutdown(wait=False)
 
     async def _telemetry_loop(self) -> None:
         """Broadcast hardware telemetry every 1.5 seconds when at least one client is connected."""

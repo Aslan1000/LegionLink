@@ -39,9 +39,9 @@ const QUALITY_PRESETS: Record<
   QualityPresetKey,
   { label: string; width: number; quality: number; fps: number }
 > = {
-  fast: { label: 'Быстро', width: 640, quality: 45, fps: 14 },
-  balanced: { label: 'Баланс', width: 960, quality: 58, fps: 10 },
-  hd: { label: 'HD', width: 1280, quality: 72, fps: 7 },
+  fast: { label: 'Турбо 45', width: 640, quality: 42, fps: 45 },
+  balanced: { label: '30 FPS', width: 860, quality: 52, fps: 30 },
+  hd: { label: 'HD 20', width: 1200, quality: 68, fps: 20 },
 };
 
 const QUICK_KEYS: Array<{ label: string; keys: string[] }> = [
@@ -137,6 +137,7 @@ export const RemoteDesktopScreen: React.FC<RemoteDesktopScreenProps> = ({ onOpen
     let closedByCleanup = false;
     const preset = QUALITY_PRESETS[qualityKey];
     const url = getScreenWsUrl({
+      raw: 1,
       fps: preset.fps,
       quality: preset.quality,
       width: preset.width,
@@ -156,11 +157,31 @@ export const RemoteDesktopScreen: React.FC<RemoteDesktopScreenProps> = ({ onOpen
     };
 
     ws.onmessage = (ev) => {
+      const payload = String(ev.data);
+      // Ultra-fast zero-JSON-parse frame path: "F|<base64 jpeg>"
+      if (payload.startsWith('F|')) {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send('R');
+        }
+        setFrameUri(`data:image/jpeg;base64,${payload.slice(2)}`);
+        frameCountRef.current += 1;
+        return;
+      }
+
       try {
-        const msg = JSON.parse(String(ev.data));
+        const msg = JSON.parse(payload);
         if (msg.type === 'monitors' && Array.isArray(msg.monitors)) {
           setMonitors(msg.monitors as MonitorInfo[]);
+        } else if (msg.type === 'meta' && msg.src_width && msg.src_height) {
+          setSrcSize((prev) =>
+            prev.w === msg.src_width && prev.h === msg.src_height
+              ? prev
+              : { w: msg.src_width, h: msg.src_height }
+          );
         } else if (msg.type === 'frame' && typeof msg.data === 'string') {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send('R');
+          }
           setFrameUri(`data:image/jpeg;base64,${msg.data}`);
           if (msg.src_width && msg.src_height) {
             setSrcSize((prev) =>
@@ -170,10 +191,6 @@ export const RemoteDesktopScreen: React.FC<RemoteDesktopScreenProps> = ({ onOpen
             );
           }
           frameCountRef.current += 1;
-          // Backpressure ACK so PC immediately captures the next frame with minimal lag
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'ready' }));
-          }
         }
       } catch {
         // ignore
