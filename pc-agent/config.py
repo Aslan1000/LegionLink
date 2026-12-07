@@ -117,19 +117,26 @@ class AppConfig:
     llt_path: str = ""
     lhm_url: str = "http://127.0.0.1:8085/data.json"
     first_run_completed: bool = False
+    remote_access_enabled: bool = True
+    custom_remote_url: str = ""
+    cloudflared_token: str = ""
 
-    def qr_payload(self) -> dict:
-        return {
-            "v": 1,
+    def qr_payload(self, remote_url: Optional[str] = None) -> dict:
+        eff_remote = (remote_url or self.custom_remote_url or "").strip().rstrip("/")
+        payload: dict = {
+            "v": 2,
             "app": "LegionLink",
             "ip": get_local_ip(),
             "port": self.port,
             "token": self.token,
             "name": self.device_name or socket.gethostname(),
         }
+        if eff_remote:
+            payload["remote_url"] = eff_remote
+        return payload
 
-    def qr_string(self) -> str:
-        return json.dumps(self.qr_payload(), ensure_ascii=False, separators=(",", ":"))
+    def qr_string(self, remote_url: Optional[str] = None) -> str:
+        return json.dumps(self.qr_payload(remote_url), ensure_ascii=False, separators=(",", ":"))
 
 
 class ConfigManager:
@@ -162,6 +169,9 @@ class ConfigManager:
                     llt_path=str(raw.get("llt_path", "")),
                     lhm_url=str(raw.get("lhm_url", "http://127.0.0.1:8085/data.json")),
                     first_run_completed=bool(raw.get("first_run_completed", True)),
+                    remote_access_enabled=bool(raw.get("remote_access_enabled", True)),
+                    custom_remote_url=str(raw.get("custom_remote_url", "")),
+                    cloudflared_token=str(raw.get("cloudflared_token", "")),
                 )
                 if not cfg.token or len(cfg.token) < 6:
                     cfg.token = generate_pin_token()

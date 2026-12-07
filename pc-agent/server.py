@@ -20,6 +20,7 @@ from macros import MacroManager
 from remote_desktop import RemoteDesktopController
 from system_control import SystemController
 from telemetry import TelemetryCollector
+from tunnel import CloudTunnelManager
 
 logger = logging.getLogger("legionlink.server")
 
@@ -55,12 +56,14 @@ class LegionLinkServer:
         system: SystemController,
         macros: MacroManager,
         telemetry: TelemetryCollector,
+        tunnel: Optional[CloudTunnelManager] = None,
     ) -> None:
         self.config_manager = config_manager
         self.legion = legion
         self.system = system
         self.macros = macros
         self.telemetry = telemetry
+        self.tunnel = tunnel
         self.remote_desktop = RemoteDesktopController()
         self.rate_limiter = AuthRateLimiter()
 
@@ -152,16 +155,19 @@ class LegionLinkServer:
             logger.info("Client connected from %s (total=%d)", client_ip, len(self.clients))
 
             try:
-                # Send initial hello + macros + immediate telemetry snapshot
+                # Send initial hello + macros + remote_url + immediate telemetry snapshot
                 await websocket.send_json({
                     "type": "hello",
-                    "version": "1.0.0",
+                    "version": "1.1.0",
                     "host": self.config_manager.config.device_name or socket.gethostname(),
+                    "remote_url": self.tunnel.get_public_url() if self.tunnel else None,
                     "macros": self.macros.list_public_macros(),
                     "telemetry_interval_ms": int(self.config_manager.config.telemetry_interval * 1000),
                 })
 
                 initial_data = await asyncio.to_thread(self.telemetry.collect, True)
+                if self.tunnel:
+                    initial_data["system"]["remote_url"] = self.tunnel.get_public_url()
                 await websocket.send_json({
                     "type": "telemetry",
                     "timestamp": time.time(),
@@ -313,6 +319,8 @@ class LegionLinkServer:
             try:
                 if self.clients:
                     snapshot = await asyncio.to_thread(self.telemetry.collect, False)
+                    if self.tunnel:
+                        snapshot["system"]["remote_url"] = self.tunnel.get_public_url()
                     message = {
                         "type": "telemetry",
                         "timestamp": time.time(),
@@ -376,7 +384,9 @@ class LegionLinkServer:
         })
 
         # Push immediate telemetry update after state-changing commands
-        if ok and action in (
+        if ok and action in ("save_macro", "delete_macro") and isinstance(extra, dict) and "macros" in extra:
+            await self._broadcast({"type": "macros_updated", "macros": extra["macros"]})
+        elif ok and action in (
             "set_power_mode",
             "set_conservation_mode",
             "volume_set",
@@ -464,6 +474,20 @@ class LegionLinkServer:
 
         if action == "get_macros":
             return True, "Список макросов обновлён", {"macros": self.macros.list_public_macros()}
+
+        if action == "save_macro":
+            ok, msg, updated = self.macros.save_macro(params)
+            return ok, msg, {"macros": updated}
+
+        if action == "delete_macro":
+            macro_id = str(params.get("id", ""))
+            ok, msg, updated = self.macros.delete_macro(macro_id)
+            return ok, msg, {"macros": updated}
+
+        if action == "list_installed_apps":
+            force = bool(params.get("force", False))
+            apps = self.macros.list_installed_apps(force=force)
+            return True, f"Найдено приложений: {len(apps)}", {"apps": apps}
 
         if action == "refresh_telemetry":
             return True, "Телеметрия обновлена", None

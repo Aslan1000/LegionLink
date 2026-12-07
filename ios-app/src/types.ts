@@ -1,10 +1,15 @@
 import { PowerMode } from './theme';
 
+export type ConnectionMode = 'auto' | 'lan' | 'internet';
+export type TransportType = 'lan' | 'internet';
+
 export interface PCProfile {
   ip: string;
   port: number;
   token: string;
   name?: string;
+  remoteUrl?: string;
+  mode?: ConnectionMode;
 }
 
 export interface CpuTelemetry {
@@ -71,6 +76,7 @@ export interface AudioTelemetry {
 
 export interface SystemTelemetry {
   shutdown_remaining_sec: number | null;
+  remote_url?: string | null;
 }
 
 export interface TelemetrySnapshot {
@@ -89,8 +95,21 @@ export interface MacroItem {
   label: string;
   subtitle: string;
   icon: string;
+  image?: string;
   color: string;
   type: 'hotkey' | 'app' | 'screenshot' | 'url' | string;
+  keys?: string[];
+  path?: string;
+  app_key?: string;
+  url?: string;
+  mode?: string;
+}
+
+export interface InstalledApp {
+  name: string;
+  path: string;
+  args?: string[];
+  image?: string | null;
 }
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';

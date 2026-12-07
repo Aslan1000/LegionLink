@@ -16,7 +16,7 @@ import * as Haptics from 'expo-haptics';
 
 import { useLegion } from '../context/LegionContext';
 import { COLORS } from '../theme';
-import { PCProfile } from '../types';
+import { ConnectionMode, PCProfile } from '../types';
 
 interface ConnectScreenProps {
   onConnected?: () => void;
@@ -24,7 +24,6 @@ interface ConnectScreenProps {
 
 function parseQrPayload(raw: string): PCProfile | null {
   const trimmed = raw.trim();
-  // 1. JSON payload from LegionLink pc-agent
   if (trimmed.startsWith('{')) {
     try {
       const obj = JSON.parse(trimmed);
@@ -32,15 +31,15 @@ function parseQrPayload(raw: string): PCProfile | null {
       const port = Number(obj.port || 8765);
       const token = String(obj.token || obj.pin || '').trim();
       const name = obj.name ? String(obj.name) : undefined;
-      if (ip && token) {
-        return { ip, port, token, name };
+      const remoteUrl = obj.remote_url ? String(obj.remote_url).trim() : undefined;
+      if ((ip || remoteUrl) && token) {
+        return { ip, port, token, name, remoteUrl, mode: 'auto' };
       }
     } catch {
       return null;
     }
   }
 
-  // 2. Fallback URI format: legionlink://192.168.0.13:8765?token=123456&name=LEGION
   if (trimmed.toLowerCase().startsWith('legionlink://')) {
     try {
       const normalized = trimmed.replace(/^legionlink:\/\//i, 'http://');
@@ -49,8 +48,9 @@ function parseQrPayload(raw: string): PCProfile | null {
       const port = Number(u.port || 8765);
       const token = u.searchParams.get('token') || '';
       const name = u.searchParams.get('name') || undefined;
-      if (ip && token) {
-        return { ip, port, token, name };
+      const remoteUrl = u.searchParams.get('remote_url') || undefined;
+      if ((ip || remoteUrl) && token) {
+        return { ip, port, token, name, remoteUrl, mode: 'auto' };
       }
     } catch {
       return null;
@@ -59,9 +59,16 @@ function parseQrPayload(raw: string): PCProfile | null {
   return null;
 }
 
+const MODE_OPTIONS: Array<{ key: ConnectionMode; label: string; icon: keyof typeof Ionicons.glyphMap }> = [
+  { key: 'auto', label: 'Авто', icon: 'sparkles-outline' },
+  { key: 'lan', label: 'Wi-Fi', icon: 'wifi-outline' },
+  { key: 'internet', label: 'Интернет', icon: 'globe-outline' },
+];
+
 export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onConnected }) => {
   const {
     status,
+    activeTransport,
     errorMessage,
     savedProfile,
     connect,
@@ -70,20 +77,24 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onConnected }) => 
     showToast,
   } = useLegion();
 
-  const [mode, setMode] = useState<'qr' | 'manual'>('qr');
+  const [tabMode, setTabMode] = useState<'qr' | 'manual'>('qr');
   const [permission, requestPermission] = useCameraPermissions();
   const [scanned, setScanned] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
 
   const [ip, setIp] = useState(savedProfile?.ip || '');
   const [port, setPort] = useState(String(savedProfile?.port || 8765));
+  const [remoteUrl, setRemoteUrl] = useState(savedProfile?.remoteUrl || '');
   const [token, setToken] = useState(savedProfile?.token || '');
+  const [connMode, setConnMode] = useState<ConnectionMode>(savedProfile?.mode || 'auto');
 
   useEffect(() => {
     if (savedProfile) {
-      if (!ip) setIp(savedProfile.ip);
-      if (!token) setToken(savedProfile.token);
+      if (!ip && savedProfile.ip) setIp(savedProfile.ip);
+      if (!remoteUrl && savedProfile.remoteUrl) setRemoteUrl(savedProfile.remoteUrl);
+      if (!token && savedProfile.token) setToken(savedProfile.token);
       setPort(String(savedProfile.port || 8765));
+      if (savedProfile.mode) setConnMode(savedProfile.mode);
     }
   }, [savedProfile]);
 
@@ -108,17 +119,20 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onConnected }) => 
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
     setIp(parsed.ip);
     setPort(String(parsed.port));
+    setRemoteUrl(parsed.remoteUrl || '');
     setToken(parsed.token);
+    setConnMode('auto');
     connect(parsed);
   };
 
   const handleManualSubmit = () => {
     const cleanIp = ip.trim();
+    const cleanRemote = remoteUrl.trim().replace(/\/+$/, '');
     const cleanToken = token.trim();
     const cleanPort = parseInt(port.trim(), 10) || 8765;
 
-    if (!cleanIp) {
-      showToast('Введите локальный IP-адрес ПК', false);
+    if (!cleanIp && !cleanRemote) {
+      showToast('Введите локальный IP или Интернет-адрес (Cloudflare URL)', false);
       return;
     }
     if (cleanToken.length < 6) {
@@ -127,7 +141,13 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onConnected }) => 
     }
 
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    connect({ ip: cleanIp, port: cleanPort, token: cleanToken });
+    connect({
+      ip: cleanIp,
+      port: cleanPort,
+      remoteUrl: cleanRemote || undefined,
+      token: cleanToken,
+      mode: connMode,
+    });
   };
 
   return (
@@ -146,12 +166,12 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onConnected }) => 
             <Text style={styles.logoLetter}>L</Text>
             <View style={styles.logoAccentDot} />
           </View>
-          <View>
+          <View style={{ flex: 1 }}>
             <View style={styles.brandTitleRow}>
               <Text style={styles.brandWhite}>LEGION</Text>
               <Text style={styles.brandCyan}>LINK</Text>
             </View>
-            <Text style={styles.brandSub}>Подключение к ПК по локальной Wi-Fi сети</Text>
+            <Text style={styles.brandSub}>Доступ по Wi-Fi и через Интернет из любой точки мира</Text>
           </View>
         </View>
 
@@ -159,32 +179,32 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onConnected }) => 
         <View style={styles.segmentWrap}>
           <Pressable
             onPress={() => {
-              setMode('qr');
+              setTabMode('qr');
               setScanned(false);
             }}
-            style={[styles.segmentBtn, mode === 'qr' && styles.segmentBtnActive]}
+            style={[styles.segmentBtn, tabMode === 'qr' && styles.segmentBtnActive]}
           >
             <Ionicons
               name="qr-code-outline"
               size={17}
-              color={mode === 'qr' ? COLORS.cyan : COLORS.textSecondary}
+              color={tabMode === 'qr' ? COLORS.cyan : COLORS.textSecondary}
             />
-            <Text style={[styles.segmentText, mode === 'qr' && styles.segmentTextActive]}>
+            <Text style={[styles.segmentText, tabMode === 'qr' && styles.segmentTextActive]}>
               QR-сканер
             </Text>
           </Pressable>
 
           <Pressable
-            onPress={() => setMode('manual')}
-            style={[styles.segmentBtn, mode === 'manual' && styles.segmentBtnActive]}
+            onPress={() => setTabMode('manual')}
+            style={[styles.segmentBtn, tabMode === 'manual' && styles.segmentBtnActive]}
           >
             <Ionicons
-              name="keypad-outline"
+              name="globe-outline"
               size={17}
-              color={mode === 'manual' ? COLORS.cyan : COLORS.textSecondary}
+              color={tabMode === 'manual' ? COLORS.cyan : COLORS.textSecondary}
             />
-            <Text style={[styles.segmentText, mode === 'manual' && styles.segmentTextActive]}>
-              Вручную
+            <Text style={[styles.segmentText, tabMode === 'manual' && styles.segmentTextActive]}>
+              Вручную / Интернет
             </Text>
           </Pressable>
         </View>
@@ -198,7 +218,7 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onConnected }) => 
         )}
 
         {/* QR Scanner Panel */}
-        {mode === 'qr' ? (
+        {tabMode === 'qr' ? (
           <View style={styles.card}>
             {!permission ? (
               <View style={styles.cameraFallback}>
@@ -210,7 +230,7 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onConnected }) => 
                 <Ionicons name="camera-outline" size={44} color={COLORS.cyan} />
                 <Text style={styles.fallbackTitle}>Нужен доступ к камере</Text>
                 <Text style={styles.fallbackText}>
-                  Разрешите камеру, чтобы быстро отсканировать QR-код из системного трея на ноутбуке.
+                  Разрешите камеру, чтобы отсканировать QR-код из системного трея на ноутбуке (сразу сохраняет и Wi-Fi, и Интернет-адрес).
                 </Text>
                 <Pressable onPress={requestPermission} style={styles.primaryBtn}>
                   <Text style={styles.primaryBtnText}>Разрешить камеру</Text>
@@ -225,7 +245,6 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onConnected }) => 
                   barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
                   onBarcodeScanned={scanned ? undefined : handleBarcodeScanned}
                 />
-                {/* Neon Corner Reticle Overlay */}
                 <View style={styles.reticleOverlay} pointerEvents="none">
                   <View style={styles.reticleBox}>
                     <View style={[styles.corner, styles.cornerTL]} />
@@ -256,13 +275,51 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onConnected }) => 
               </View>
             )}
             <Text style={styles.hintText}>
-              Откройте на ПК иконку LegionLink в трее → «Показать QR-код подключения»
+              Один QR-код сохраняет локальный Wi-Fi и Cloudflare Интернет-туннель — вне дома iPhone переключится на 4G/5G автоматически!
             </Text>
           </View>
         ) : (
-          /* Manual Entry Panel */
+          /* Manual + Internet Entry Panel */
           <View style={styles.card}>
-            <Text style={styles.inputLabel}>ЛОКАЛЬНЫЙ IP-АДРЕС ПК</Text>
+            <Text style={styles.inputLabel}>РЕЖИМ ПОДКЛЮЧЕНИЯ</Text>
+            <View style={styles.connModeRow}>
+              {MODE_OPTIONS.map((opt) => {
+                const active = connMode === opt.key;
+                return (
+                  <Pressable
+                    key={opt.key}
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      setConnMode(opt.key);
+                    }}
+                    style={[styles.connModeChip, active && styles.connModeChipActive]}
+                  >
+                    <Ionicons
+                      name={opt.icon}
+                      size={15}
+                      color={active ? COLORS.cyan : COLORS.textSecondary}
+                    />
+                    <Text style={[styles.connModeText, active && styles.connModeTextActive]}>
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <Text style={styles.inputLabel}>ИНТЕРНЕТ-АДРЕС (CLOUDFLARE / 4G / 5G)</Text>
+            <TextInput
+              value={remoteUrl}
+              onChangeText={setRemoteUrl}
+              placeholder="https://xxxx.trycloudflare.com"
+              placeholderTextColor={COLORS.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+              style={styles.input}
+            />
+
+            <Text style={styles.inputLabel}>ЛОКАЛЬНЫЙ IP-АДРЕС ПК (WI-FI)</Text>
             <TextInput
               value={ip}
               onChangeText={setIp}
@@ -291,7 +348,7 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onConnected }) => 
                 <TextInput
                   value={token}
                   onChangeText={(t) => setToken(t.replace(/[^0-9]/g, '').slice(0, 6))}
-                  placeholder="482915"
+                  placeholder="704086"
                   placeholderTextColor={COLORS.textMuted}
                   keyboardType="number-pad"
                   maxLength={6}
@@ -336,24 +393,46 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onConnected }) => 
               </Pressable>
             </View>
 
-            <Text style={styles.savedMeta}>
-              {savedProfile.ip}:{savedProfile.port} · PIN {savedProfile.token.slice(0, 2)}••••
-            </Text>
+            {savedProfile.ip ? (
+              <Text style={styles.savedMeta}>
+                Wi-Fi: {savedProfile.ip}:{savedProfile.port} · PIN {savedProfile.token.slice(0, 2)}••••
+              </Text>
+            ) : null}
 
-            <View style={styles.savedActions}>
+            {savedProfile.remoteUrl ? (
+              <Text style={styles.savedRemote} numberOfLines={1}>
+                🌐 {savedProfile.remoteUrl.replace(/^https?:\/\//i, '')}
+              </Text>
+            ) : null}
+
+            <View style={styles.savedActionsRow}>
               {status === 'connected' ? (
-                <Pressable onPress={disconnect} style={styles.disconnectBtn}>
+                <Pressable onPress={disconnect} style={[styles.disconnectBtn, { flex: 1 }]}>
                   <Ionicons name="power-outline" size={16} color={COLORS.red} />
-                  <Text style={styles.disconnectText}>Отключиться</Text>
+                  <Text style={styles.disconnectText}>
+                    Отключить ({activeTransport === 'internet' ? 'Интернет' : 'Wi-Fi'})
+                  </Text>
                 </Pressable>
               ) : (
-                <Pressable
-                  onPress={() => connect(savedProfile)}
-                  style={styles.quickReconnectBtn}
-                >
-                  <Ionicons name="flash-outline" size={16} color={COLORS.cyan} />
-                  <Text style={styles.quickReconnectText}>Быстрое подключение</Text>
-                </Pressable>
+                <>
+                  <Pressable
+                    onPress={() => connect({ ...savedProfile, mode: 'auto' })}
+                    style={[styles.quickReconnectBtn, { flex: 1 }]}
+                  >
+                    <Ionicons name="flash-outline" size={16} color={COLORS.cyan} />
+                    <Text style={styles.quickReconnectText}>Подключиться</Text>
+                  </Pressable>
+
+                  {savedProfile.remoteUrl ? (
+                    <Pressable
+                      onPress={() => connect({ ...savedProfile, mode: 'internet' })}
+                      style={styles.webQuickBtn}
+                    >
+                      <Ionicons name="globe-outline" size={16} color={COLORS.green} />
+                      <Text style={styles.webQuickText}>4G / Web</Text>
+                    </Pressable>
+                  ) : null}
+                </>
               )}
             </View>
           </View>
@@ -434,7 +513,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
+    gap: 7,
     paddingVertical: 11,
     borderRadius: 10,
   },
@@ -445,7 +524,7 @@ const styles = StyleSheet.create({
   },
   segmentText: {
     color: COLORS.textSecondary,
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '700',
   },
   segmentTextActive: {
@@ -473,10 +552,39 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.border,
     padding: 16,
-    gap: 12,
+    gap: 11,
+  },
+  connModeRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 4,
+  },
+  connModeChip: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    backgroundColor: COLORS.bg,
+    borderWidth: 1,
+    borderColor: COLORS.borderLight,
+    borderRadius: 10,
+    paddingVertical: 9,
+  },
+  connModeChipActive: {
+    backgroundColor: COLORS.cyanSoft,
+    borderColor: COLORS.cyan,
+  },
+  connModeText: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  connModeTextActive: {
+    color: COLORS.cyan,
   },
   cameraWrap: {
-    height: 300,
+    height: 290,
     borderRadius: 14,
     overflow: 'hidden',
     backgroundColor: '#000',
@@ -491,8 +599,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   reticleBox: {
-    width: 205,
-    height: 205,
+    width: 200,
+    height: 200,
     position: 'relative',
   },
   corner: {
@@ -545,7 +653,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   cameraFallback: {
-    height: 250,
+    height: 240,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 12,
@@ -572,30 +680,26 @@ const styles = StyleSheet.create({
     color: COLORS.textMuted,
     fontSize: 11,
     fontWeight: '800',
-    letterSpacing: 0.8,
-    marginBottom: 5,
+    letterSpacing: 0.7,
+    marginBottom: 4,
   },
   input: {
     backgroundColor: COLORS.bg,
     borderWidth: 1,
     borderColor: COLORS.borderLight,
     borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
     color: COLORS.textPrimary,
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '600',
   },
   rowInputs: {
     flexDirection: 'row',
     gap: 10,
   },
-  portWrap: {
-    flex: 1,
-  },
-  pinWrap: {
-    flex: 1.6,
-  },
+  portWrap: { flex: 1 },
+  pinWrap: { flex: 1.6 },
   pinInput: {
     letterSpacing: 4,
     color: COLORS.cyan,
@@ -610,7 +714,7 @@ const styles = StyleSheet.create({
     borderRadius: 13,
     paddingVertical: 14,
     paddingHorizontal: 20,
-    marginTop: 6,
+    marginTop: 4,
   },
   primaryBtnText: {
     color: COLORS.bg,
@@ -624,7 +728,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.border,
     padding: 15,
-    gap: 8,
+    gap: 7,
   },
   savedHeader: {
     flexDirection: 'row',
@@ -643,10 +747,17 @@ const styles = StyleSheet.create({
   },
   savedMeta: {
     color: COLORS.textSecondary,
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '600',
   },
-  savedActions: {
+  savedRemote: {
+    color: COLORS.green,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  savedActionsRow: {
+    flexDirection: 'row',
+    gap: 8,
     marginTop: 4,
   },
   quickReconnectBtn: {
@@ -663,6 +774,23 @@ const styles = StyleSheet.create({
   quickReconnectText: {
     color: COLORS.cyan,
     fontSize: 14,
+    fontWeight: '800',
+  },
+  webQuickBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: COLORS.greenSoft,
+    borderWidth: 1,
+    borderColor: 'rgba(16, 185, 129, 0.45)',
+    borderRadius: 11,
+    paddingVertical: 11,
+    paddingHorizontal: 14,
+  },
+  webQuickText: {
+    color: COLORS.green,
+    fontSize: 13,
     fontWeight: '800',
   },
   disconnectBtn: {

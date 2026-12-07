@@ -143,26 +143,105 @@ def _get_cursor_pos() -> Optional[tuple[int, int]]:
 def _send_inputs(inputs: list[_INPUT]) -> None:
     if sys.platform != "win32" or not inputs:
         return
+    user32 = ctypes.windll.user32
+    user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int]
+    user32.SendInput.restype = wintypes.UINT
     arr = (_INPUT * len(inputs))(*inputs)
-    ctypes.windll.user32.SendInput(len(inputs), ctypes.byref(arr), ctypes.sizeof(_INPUT))
+    user32.SendInput(len(inputs), arr, ctypes.sizeof(_INPUT))
+
+
+def _send_single_vk(vk: int, hold_sec: float = 0.012) -> None:
+    """Send one real virtual key with its hardware scan code (critical for Space/Enter/Tab)."""
+    if sys.platform != "win32":
+        return
+    scan = ctypes.windll.user32.MapVirtualKeyW(vk, 0)
+    down = _INPUT(type=INPUT_KEYBOARD)
+    down.union.ki = _KEYBDINPUT(vk, scan, 0, 0, None)
+    up = _INPUT(type=INPUT_KEYBOARD)
+    up.union.ki = _KEYBDINPUT(vk, scan, KEYEVENTF_KEYUP, 0, None)
+    _send_inputs([down])
+    time.sleep(hold_sec)
+    _send_inputs([up])
+    time.sleep(0.016)
 
 
 def _send_unicode_text(text: str) -> None:
-    """Type arbitrary Russian/English Unicode text directly via Win32 SendInput."""
+    """Type arbitrary Russian/English/Unicode text reliably without scrambling spaces."""
     if sys.platform != "win32" or not text:
         return
-    for ch in text:
+    # Normalize CRLF and non-breaking spaces coming from iOS keyboard
+    cleaned = text.replace("\r\n", "\n").replace("\r", "\n").replace("\u00A0", " ")
+    for ch in cleaned:
         if ch == "\n":
-            _send_vk_combo(["enter"])
+            _send_single_vk(VK_MAP["enter"])
             continue
-        code = ord(ch)
-        # Handle BMP characters directly (covers Cyrillic, Latin, punctuation, digits)
-        if code <= 0xFFFF:
+        if ch == "\t":
+            _send_single_vk(VK_MAP["tab"])
+            continue
+        if ch == " ":
+            # Always send real VK_SPACE with scan code + pacing so apps/IME never scramble words
+            _send_single_vk(VK_MAP["space"], hold_sec=0.015)
+            continue
+
+        # Encode as UTF-16LE code units (supports Cyrillic, Latin, symbols, and emojis)
+        utf16 = ch.encode("utf-16-le")
+        for i in range(0, len(utf16), 2):
+            unit = int.from_bytes(utf16[i : i + 2], "little")
             down = _INPUT(type=INPUT_KEYBOARD)
-            down.union.ki = _KEYBDINPUT(0, code, KEYEVENTF_UNICODE, 0, None)
+            down.union.ki = _KEYBDINPUT(0, unit, KEYEVENTF_UNICODE, 0, None)
             up = _INPUT(type=INPUT_KEYBOARD)
-            up.union.ki = _KEYBDINPUT(0, code, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, 0, None)
-            _send_inputs([down, up])
+            up.union.ki = _KEYBDINPUT(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, 0, None)
+            _send_inputs([down])
+            time.sleep(0.005)
+            _send_inputs([up])
+            time.sleep(0.014)
+
+
+def _paste_unicode_text(text: str) -> bool:
+    """Paste exact Unicode text via Windows clipboard + Ctrl+V (preserves previous clipboard)."""
+    if sys.platform != "win32" or not text:
+        return False
+    cleaned = text.replace("\u00A0", " ")
+    try:
+        import win32clipboard
+        import win32con
+
+        prev_text: Optional[str] = None
+        try:
+            win32clipboard.OpenClipboard()
+            try:
+                if win32clipboard.IsClipboardFormatAvailable(win32con.CF_UNICODETEXT):
+                    prev_text = win32clipboard.GetClipboardData(win32con.CF_UNICODETEXT)
+            finally:
+                win32clipboard.CloseClipboard()
+        except Exception:
+            pass
+
+        win32clipboard.OpenClipboard()
+        try:
+            win32clipboard.EmptyClipboard()
+            win32clipboard.SetClipboardData(win32con.CF_UNICODETEXT, cleaned)
+        finally:
+            win32clipboard.CloseClipboard()
+
+        time.sleep(0.03)
+        _send_vk_combo(["ctrl", "v"])
+        time.sleep(0.09)
+
+        if prev_text is not None:
+            try:
+                win32clipboard.OpenClipboard()
+                try:
+                    win32clipboard.EmptyClipboard()
+                    win32clipboard.SetClipboardData(win32con.CF_UNICODETEXT, prev_text)
+                finally:
+                    win32clipboard.CloseClipboard()
+            except Exception:
+                pass
+        return True
+    except Exception:
+        _send_unicode_text(cleaned)
+        return True
 
 
 def _send_vk_combo(keys: list[str]) -> bool:
@@ -173,19 +252,22 @@ def _send_vk_combo(keys: list[str]) -> bool:
     if not valid_vks:
         return False
 
+    user32 = ctypes.windll.user32
     down_events: list[_INPUT] = []
     up_events: list[_INPUT] = []
     for vk in valid_vks:
+        scan = user32.MapVirtualKeyW(vk, 0)
         inp_d = _INPUT(type=INPUT_KEYBOARD)
-        inp_d.union.ki = _KEYBDINPUT(vk, 0, 0, 0, None)
+        inp_d.union.ki = _KEYBDINPUT(vk, scan, 0, 0, None)
         down_events.append(inp_d)
     for vk in reversed(valid_vks):
+        scan = user32.MapVirtualKeyW(vk, 0)
         inp_u = _INPUT(type=INPUT_KEYBOARD)
-        inp_u.union.ki = _KEYBDINPUT(vk, 0, KEYEVENTF_KEYUP, 0, None)
+        inp_u.union.ki = _KEYBDINPUT(vk, scan, KEYEVENTF_KEYUP, 0, None)
         up_events.append(inp_u)
 
     _send_inputs(down_events)
-    time.sleep(0.02)
+    time.sleep(0.025)
     _send_inputs(up_events)
     return True
 
@@ -415,6 +497,8 @@ class RemoteDesktopController:
             self.mouse_scroll(dy=int(msg.get("dy", 0)), dx=int(msg.get("dx", 0)))
         elif itype == "text":
             _send_unicode_text(str(msg.get("text", "")))
+        elif itype == "paste_text":
+            _paste_unicode_text(str(msg.get("text", "")))
         elif itype == "key":
             raw_keys = msg.get("keys")
             if isinstance(raw_keys, list):

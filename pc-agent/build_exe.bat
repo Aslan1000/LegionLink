@@ -60,6 +60,11 @@ echo [4/4] Building single-file .exe via PyInstaller...
     --hidden-import "comtypes" ^
     --hidden-import "wmi" ^
     --hidden-import "pythoncom" ^
+    --hidden-import "win32gui" ^
+    --hidden-import "win32ui" ^
+    --hidden-import "win32con" ^
+    --hidden-import "win32clipboard" ^
+    --hidden-import "win32com.client" ^
     --hidden-import "pynvml" ^
     --hidden-import "pyautogui" ^
     --hidden-import "keyboard" ^

@@ -22,6 +22,7 @@ from server import LegionLinkServer
 from system_control import SystemController
 from telemetry import TelemetryCollector
 from tray_ui import QRPopupController, TrayApplication, print_console_qr
+from tunnel import CloudTunnelManager
 
 
 def _setup_logging(verbose: bool = False) -> None:
@@ -72,12 +73,22 @@ def main() -> None:
         lhm_url=config_manager.config.lhm_url,
     )
 
+    tunnel = CloudTunnelManager(
+        data_dir=config_manager.data_dir,
+        port=config_manager.config.port,
+        custom_remote_url=config_manager.config.custom_remote_url,
+        cloudflared_token=config_manager.config.cloudflared_token,
+    )
+    if config_manager.config.remote_access_enabled:
+        tunnel.start()
+
     ll_server = LegionLinkServer(
         config_manager=config_manager,
         legion=legion,
         system=system,
         macros=macros,
         telemetry=telemetry,
+        tunnel=tunnel,
     )
 
     uv_config = uvicorn.Config(
@@ -102,7 +113,7 @@ def main() -> None:
     server_thread = threading.Thread(target=uv_server.run, name="LegionLink-HTTP", daemon=True)
     server_thread.start()
 
-    qr_popup = QRPopupController(config_manager)
+    qr_popup = QRPopupController(config_manager, tunnel=tunnel)
 
     # Automatically open QR window on first launch or if requested via --show-qr
     if (config_manager.is_first_launch or args.show_qr) and not args.minimized:
@@ -113,6 +124,7 @@ def main() -> None:
         threading.Thread(target=_delayed_qr, daemon=True).start()
 
     def _shutdown() -> None:
+        tunnel.stop()
         uv_server.should_exit = True
         # Give uvicorn a brief moment to close sockets cleanly
         time.sleep(0.3)
@@ -121,6 +133,7 @@ def main() -> None:
     tray = TrayApplication(
         config_manager=config_manager,
         qr_popup=qr_popup,
+        tunnel=tunnel,
         on_exit=_shutdown,
     )
 

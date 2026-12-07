@@ -12,31 +12,71 @@ import * as Haptics from 'expo-haptics';
 
 import {
   ConnectionStatus,
+  InstalledApp,
   MacroItem,
   PCProfile,
   TelemetrySnapshot,
   ToastMessage,
+  TransportType,
 } from '../types';
 
 const STORAGE_KEY_PROFILE = '@legionlink:last_profile_v1';
 
 const DEFAULT_MACROS: MacroItem[] = [
-  { id: 'roblox_studio', label: 'Roblox Studio', subtitle: 'Запуск IDE', icon: 'cube-outline', color: '#00D4FF', type: 'app' },
-  { id: 'blender', label: 'Blender', subtitle: '3D-редактор', icon: 'layers-outline', color: '#FF7A00', type: 'app' },
-  { id: 'discord', label: 'Discord', subtitle: 'Голос и чат', icon: 'headset-outline', color: '#5865F2', type: 'app' },
-  { id: 'screenshot_save', label: 'Скриншот', subtitle: 'В Pictures', icon: 'camera-outline', color: '#10B981', type: 'screenshot' },
-  { id: 'snip_tool', label: 'Ножницы', subtitle: 'Win+Shift+S', icon: 'crop-outline', color: '#38BDF8', type: 'hotkey' },
-  { id: 'task_manager', label: 'Диспетчер', subtitle: 'Ctrl+Shift+Esc', icon: 'pulse-outline', color: '#FF2A4B', type: 'hotkey' },
-  { id: 'show_desktop', label: 'Рабочий стол', subtitle: 'Win+D', icon: 'desktop-outline', color: '#8B5CF6', type: 'hotkey' },
-  { id: 'alt_tab', label: 'Окна', subtitle: 'Alt+Tab', icon: 'browsers-outline', color: '#3B82F6', type: 'hotkey' },
-  { id: 'copy', label: 'Копировать', subtitle: 'Ctrl+C', icon: 'copy-outline', color: '#06B6D4', type: 'hotkey' },
-  { id: 'paste', label: 'Вставить', subtitle: 'Ctrl+V', icon: 'clipboard-outline', color: '#14B8A6', type: 'hotkey' },
-  { id: 'undo', label: 'Отмена', subtitle: 'Ctrl+Z', icon: 'arrow-undo-outline', color: '#F59E0B', type: 'hotkey' },
-  { id: 'explorer', label: 'Проводник', subtitle: 'Win+E', icon: 'folder-open-outline', color: '#EC4899', type: 'hotkey' },
+  { id: 'roblox_studio', label: 'Roblox Studio', subtitle: 'Запуск IDE', icon: 'cube-outline', color: '#00D4FF', type: 'app', app_key: 'roblox_studio' },
+  { id: 'blender', label: 'Blender', subtitle: '3D-редактор', icon: 'layers-outline', color: '#FF7A00', type: 'app', app_key: 'blender' },
+  { id: 'discord', label: 'Discord', subtitle: 'Голос и чат', icon: 'headset-outline', color: '#5865F2', type: 'app', app_key: 'discord' },
+  { id: 'screenshot_save', label: 'Скриншот', subtitle: 'В Pictures', icon: 'camera-outline', color: '#10B981', type: 'screenshot', mode: 'save' },
+  { id: 'snip_tool', label: 'Ножницы', subtitle: 'Win+Shift+S', icon: 'crop-outline', color: '#38BDF8', type: 'hotkey', keys: ['win', 'shift', 's'] },
+  { id: 'task_manager', label: 'Диспетчер', subtitle: 'Ctrl+Shift+Esc', icon: 'pulse-outline', color: '#FF2A4B', type: 'hotkey', keys: ['ctrl', 'shift', 'esc'] },
+  { id: 'show_desktop', label: 'Рабочий стол', subtitle: 'Win+D', icon: 'desktop-outline', color: '#8B5CF6', type: 'hotkey', keys: ['win', 'd'] },
+  { id: 'alt_tab', label: 'Окна', subtitle: 'Alt+Tab', icon: 'browsers-outline', color: '#3B82F6', type: 'hotkey', keys: ['alt', 'tab'] },
+  { id: 'copy', label: 'Копировать', subtitle: 'Ctrl+C', icon: 'copy-outline', color: '#06B6D4', type: 'hotkey', keys: ['ctrl', 'c'] },
+  { id: 'paste', label: 'Вставить', subtitle: 'Ctrl+V', icon: 'clipboard-outline', color: '#14B8A6', type: 'hotkey', keys: ['ctrl', 'v'] },
+  { id: 'undo', label: 'Отмена', subtitle: 'Ctrl+Z', icon: 'arrow-undo-outline', color: '#F59E0B', type: 'hotkey', keys: ['ctrl', 'z'] },
+  { id: 'explorer', label: 'Проводник', subtitle: 'Win+E', icon: 'folder-open-outline', color: '#EC4899', type: 'hotkey', keys: ['win', 'e'] },
 ];
+
+export function buildWsEndpoint(
+  profile: PCProfile,
+  path: string,
+  transport: TransportType,
+  extraQuery: Record<string, string | number> = {}
+): string | null {
+  const params = new URLSearchParams();
+  params.set('token', profile.token.trim());
+  for (const [k, v] of Object.entries(extraQuery)) {
+    params.set(k, String(v));
+  }
+  const qs = params.toString();
+
+  if (transport === 'internet') {
+    const raw = (profile.remoteUrl || '').trim().replace(/\/+$/, '');
+    if (!raw) return null;
+    let wsBase = raw;
+    if (wsBase.startsWith('https://')) {
+      wsBase = 'wss://' + wsBase.slice('https://'.length);
+    } else if (wsBase.startsWith('http://')) {
+      wsBase = 'ws://' + wsBase.slice('http://'.length);
+    } else if (!wsBase.startsWith('ws://') && !wsBase.startsWith('wss://')) {
+      wsBase = 'wss://' + wsBase;
+    }
+    return `${wsBase}${path}?${qs}`;
+  }
+
+  const host = (profile.ip || '').trim();
+  if (!host) return null;
+  // If user pasted an https:// or trycloudflare URL into the IP box directly
+  if (host.startsWith('https://') || host.startsWith('wss://') || host.includes('trycloudflare.com')) {
+    const clean = host.replace(/^https?:\/\//i, '').replace(/^wss?:\/\//i, '').replace(/\/+$/, '');
+    return `wss://${clean}${path}?${qs}`;
+  }
+  return `ws://${host}:${profile.port || 8765}${path}?${qs}`;
+}
 
 interface LegionContextValue {
   status: ConnectionStatus;
+  activeTransport: TransportType;
   errorMessage: string | null;
   profile: PCProfile | null;
   savedProfile: PCProfile | null;
@@ -44,11 +84,17 @@ interface LegionContextValue {
   latencyMs: number | null;
   telemetry: TelemetrySnapshot | null;
   macros: MacroItem[];
+  installedApps: InstalledApp[];
+  loadingApps: boolean;
   toast: ToastMessage | null;
   connect: (profile: PCProfile) => Promise<void>;
   disconnect: () => void;
   forgetSavedProfile: () => Promise<void>;
   sendCommand: (action: string, params?: Record<string, unknown>, silent?: boolean) => boolean;
+  fetchInstalledApps: (force?: boolean) => void;
+  saveMacro: (macro: Partial<MacroItem> & { use_app_icon?: boolean }) => boolean;
+  deleteMacro: (id: string) => boolean;
+  getScreenWsUrl: (extraQuery?: Record<string, string | number>) => string | null;
   showToast: (text: string, ok?: boolean) => void;
 }
 
@@ -56,6 +102,7 @@ const LegionContext = createContext<LegionContextValue | null>(null);
 
 export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [status, setStatus] = useState<ConnectionStatus>('disconnected');
+  const [activeTransport, setActiveTransport] = useState<TransportType>('lan');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [profile, setProfile] = useState<PCProfile | null>(null);
   const [savedProfile, setSavedProfile] = useState<PCProfile | null>(null);
@@ -63,12 +110,16 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
   const [macros, setMacros] = useState<MacroItem[]>(DEFAULT_MACROS);
+  const [installedApps, setInstalledApps] = useState<InstalledApp[]>([]);
+  const [loadingApps, setLoadingApps] = useState<boolean>(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const activeProfileRef = useRef<PCProfile | null>(null);
+  const activeTransportRef = useRef<TransportType>('lan');
   const manualCloseRef = useRef<boolean>(false);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const connectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const silentCmdIdsRef = useRef<Set<string>>(new Set());
@@ -87,14 +138,25 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
     }
+    if (connectTimeoutRef.current) {
+      clearTimeout(connectTimeoutRef.current);
+      connectTimeoutRef.current = null;
+    }
     if (pingTimerRef.current) {
       clearInterval(pingTimerRef.current);
       pingTimerRef.current = null;
     }
   }, []);
 
+  const persistProfile = useCallback((updated: PCProfile) => {
+    activeProfileRef.current = updated;
+    setProfile(updated);
+    setSavedProfile(updated);
+    AsyncStorage.setItem(STORAGE_KEY_PROFILE, JSON.stringify(updated)).catch(() => {});
+  }, []);
+
   const openSocket = useCallback(
-    (target: PCProfile) => {
+    (target: PCProfile, forcedTransport?: TransportType) => {
       clearTimers();
       if (wsRef.current) {
         try {
@@ -115,28 +177,62 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setStatus('connecting');
       setErrorMessage(null);
 
-      const url = `ws://${target.ip.trim()}:${target.port}/ws?token=${encodeURIComponent(
-        target.token.trim()
-      )}`;
+      // Decide transport: forced -> user mode -> LAN first (or internet if no LAN IP)
+      const mode = target.mode || 'auto';
+      let transport: TransportType = forcedTransport || (mode === 'internet' ? 'internet' : 'lan');
+      if (transport === 'lan' && !target.ip.trim() && target.remoteUrl?.trim()) {
+        transport = 'internet';
+      }
+
+      const url = buildWsEndpoint(target, '/ws', transport);
+      if (!url) {
+        setStatus('error');
+        setErrorMessage('Укажите локальный IP или Интернет-адрес ПК (Cloudflare URL).');
+        return;
+      }
+
+      activeTransportRef.current = transport;
+      setActiveTransport(transport);
 
       let ws: WebSocket;
       try {
         ws = new WebSocket(url);
       } catch {
         setStatus('error');
-        setErrorMessage('Некорректный адрес WebSocket. Проверьте IP и порт.');
+        setErrorMessage('Некорректный адрес WebSocket. Проверьте IP или URL.');
         return;
       }
 
       wsRef.current = ws;
+      let opened = false;
+
+      // Fast failover: in Auto mode, if LAN doesn't connect in 2.8s and remoteUrl exists, switch to Internet!
+      if (mode === 'auto' && transport === 'lan' && target.remoteUrl?.trim()) {
+        connectTimeoutRef.current = setTimeout(() => {
+          if (!opened && !manualCloseRef.current && wsRef.current === ws) {
+            try {
+              ws.onclose = null;
+              ws.onerror = null;
+              ws.close();
+            } catch {
+              // ignore
+            }
+            openSocket(target, 'internet');
+          }
+        }, 2800);
+      }
 
       ws.onopen = () => {
+        opened = true;
+        if (connectTimeoutRef.current) {
+          clearTimeout(connectTimeoutRef.current);
+          connectTimeoutRef.current = null;
+        }
         retryCountRef.current = 0;
         setStatus('connected');
         setErrorMessage(null);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
 
-        // Start heartbeat latency monitor
         pingTimerRef.current = setInterval(() => {
           if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
             try {
@@ -156,17 +252,24 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             if (Array.isArray(msg.macros) && msg.macros.length > 0) {
               setMacros(msg.macros);
             }
-            // Persist verified connection profile
+            const cur = activeProfileRef.current || target;
             const enriched: PCProfile = {
-              ...target,
-              name: msg.host ? String(msg.host) : target.name,
+              ...cur,
+              name: msg.host ? String(msg.host) : cur.name,
+              remoteUrl: msg.remote_url ? String(msg.remote_url) : cur.remoteUrl,
             };
-            activeProfileRef.current = enriched;
-            setProfile(enriched);
-            setSavedProfile(enriched);
-            AsyncStorage.setItem(STORAGE_KEY_PROFILE, JSON.stringify(enriched)).catch(() => {});
+            persistProfile(enriched);
           } else if (msg.type === 'telemetry' && msg.data) {
-            setTelemetry(msg.data as TelemetrySnapshot);
+            const snap = msg.data as TelemetrySnapshot;
+            setTelemetry(snap);
+            // Auto-sync newly ready Cloudflare tunnel URL while connected on Wi-Fi!
+            const liveRemote = snap.system?.remote_url;
+            const cur = activeProfileRef.current;
+            if (liveRemote && cur && cur.remoteUrl !== liveRemote) {
+              persistProfile({ ...cur, remoteUrl: liveRemote });
+            }
+          } else if (msg.type === 'macros_updated' && Array.isArray(msg.macros)) {
+            setMacros(msg.macros);
           } else if (msg.type === 'pong' && typeof msg.ts === 'number') {
             setLatencyMs(Math.max(1, Date.now() - msg.ts));
           } else if (msg.type === 'ack') {
@@ -174,8 +277,17 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             const isSilent = silentCmdIdsRef.current.has(id);
             silentCmdIdsRef.current.delete(id);
 
-            if (msg.action === 'get_macros' && msg.data?.macros && Array.isArray(msg.data.macros)) {
+            if (
+              (msg.action === 'get_macros' || msg.action === 'save_macro' || msg.action === 'delete_macro') &&
+              Array.isArray(msg.data?.macros)
+            ) {
               setMacros(msg.data.macros);
+            }
+            if (msg.action === 'list_installed_apps') {
+              setLoadingApps(false);
+              if (Array.isArray(msg.data?.apps)) {
+                setInstalledApps(msg.data.apps as InstalledApp[]);
+              }
             }
             if (!isSilent && msg.message) {
               showToast(String(msg.message), Boolean(msg.ok));
@@ -191,13 +303,21 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }
           }
         } catch {
-          // ignore malformed messages
+          // ignore
         }
       };
 
       ws.onerror = () => {
-        if (!manualCloseRef.current) {
-          setErrorMessage('Не удалось подключиться к ПК. Проверьте Wi-Fi, IP и брандмауэр Windows.');
+        if (!manualCloseRef.current && !opened) {
+          // If LAN failed immediately in Auto mode, jump straight to Internet tunnel!
+          if (mode === 'auto' && transport === 'lan' && target.remoteUrl?.trim()) {
+            return;
+          }
+          setErrorMessage(
+            transport === 'internet'
+              ? 'Не удалось подключиться через Интернет. Убедитесь, что ПК включён и Cloudflare-туннель активен.'
+              : 'Не удалось подключиться к ПК. Проверьте Wi-Fi, IP или переключитесь на Интернет-доступ.'
+          );
         }
       };
 
@@ -220,32 +340,47 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           return;
         }
 
+        // Immediate failover from LAN -> Internet if LAN failed before opening
+        if (!opened && mode === 'auto' && transport === 'lan' && target.remoteUrl?.trim()) {
+          openSocket(target, 'internet');
+          return;
+        }
+
         setStatus('connecting');
         const delay = Math.min(5000, 1800 + retryCountRef.current * 900);
         retryCountRef.current += 1;
+        // Alternate LAN <-> Internet in Auto mode during retries
+        const nextTransport: TransportType =
+          mode === 'auto' && target.ip.trim() && target.remoteUrl?.trim()
+            ? transport === 'lan'
+              ? 'internet'
+              : 'lan'
+            : transport;
+
         reconnectTimerRef.current = setTimeout(() => {
           if (!manualCloseRef.current && activeProfileRef.current) {
-            openSocket(activeProfileRef.current);
+            openSocket(activeProfileRef.current, nextTransport);
           }
         }, delay);
       };
     },
-    [clearTimers, showToast]
+    [clearTimers, persistProfile, showToast]
   );
 
   const connect = useCallback(
     async (newProfile: PCProfile) => {
       const cleaned: PCProfile = {
-        ip: newProfile.ip.trim(),
+        ip: (newProfile.ip || '').trim(),
         port: Number(newProfile.port) || 8765,
-        token: newProfile.token.trim(),
+        token: (newProfile.token || '').trim(),
         name: newProfile.name?.trim() || undefined,
+        remoteUrl: newProfile.remoteUrl?.trim().replace(/\/+$/, '') || undefined,
+        mode: newProfile.mode || 'auto',
       };
-      setSavedProfile(cleaned);
-      await AsyncStorage.setItem(STORAGE_KEY_PROFILE, JSON.stringify(cleaned)).catch(() => {});
+      persistProfile(cleaned);
       openSocket(cleaned);
     },
-    [openSocket]
+    [openSocket, persistProfile]
   );
 
   const disconnect = useCallback(() => {
@@ -302,14 +437,45 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [showToast]
   );
 
-  // Auto-load saved PC profile and reconnect on startup
+  const fetchInstalledApps = useCallback(
+    (force: boolean = false) => {
+      setLoadingApps(true);
+      const ok = sendCommand('list_installed_apps', { force }, true);
+      if (!ok) setLoadingApps(false);
+    },
+    [sendCommand]
+  );
+
+  const saveMacro = useCallback(
+    (macro: Partial<MacroItem> & { use_app_icon?: boolean }): boolean => {
+      return sendCommand('save_macro', macro as Record<string, unknown>, false);
+    },
+    [sendCommand]
+  );
+
+  const deleteMacro = useCallback(
+    (id: string): boolean => {
+      return sendCommand('delete_macro', { id }, false);
+    },
+    [sendCommand]
+  );
+
+  const getScreenWsUrl = useCallback(
+    (extraQuery: Record<string, string | number> = {}): string | null => {
+      const cur = activeProfileRef.current;
+      if (!cur) return null;
+      return buildWsEndpoint(cur, '/ws/screen', activeTransportRef.current, extraQuery);
+    },
+    []
+  );
+
   useEffect(() => {
     let mounted = true;
     AsyncStorage.getItem(STORAGE_KEY_PROFILE)
       .then((raw) => {
         if (!mounted || !raw) return;
         const parsed = JSON.parse(raw) as PCProfile;
-        if (parsed?.ip && parsed?.token) {
+        if ((parsed?.ip || parsed?.remoteUrl) && parsed?.token) {
           setSavedProfile(parsed);
           openSocket(parsed);
         }
@@ -327,6 +493,7 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const value = useMemo<LegionContextValue>(
     () => ({
       status,
+      activeTransport,
       errorMessage,
       profile,
       savedProfile,
@@ -334,15 +501,22 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       latencyMs,
       telemetry,
       macros,
+      installedApps,
+      loadingApps,
       toast,
       connect,
       disconnect,
       forgetSavedProfile,
       sendCommand,
+      fetchInstalledApps,
+      saveMacro,
+      deleteMacro,
+      getScreenWsUrl,
       showToast,
     }),
     [
       status,
+      activeTransport,
       errorMessage,
       profile,
       savedProfile,
@@ -350,11 +524,17 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       latencyMs,
       telemetry,
       macros,
+      installedApps,
+      loadingApps,
       toast,
       connect,
       disconnect,
       forgetSavedProfile,
       sendCommand,
+      fetchInstalledApps,
+      saveMacro,
+      deleteMacro,
+      getScreenWsUrl,
       showToast,
     ]
   );

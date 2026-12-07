@@ -128,6 +128,8 @@ class LegionController:
                 Path(local_app) / "LenovoLegionToolkit" / "llt.exe",
             ])
         candidates.extend([
+            Path(prog_files) / "LenovoLegionToolkit" / "llt.exe",
+            Path(prog_files_x86) / "LenovoLegionToolkit" / "llt.exe",
             Path(prog_files) / "Lenovo Legion Toolkit" / "llt.exe",
             Path(prog_files_x86) / "Lenovo Legion Toolkit" / "llt.exe",
         ])
@@ -175,12 +177,12 @@ class LegionController:
         self._llt_features.setdefault("power_mode", "power-mode")
         self._llt_features.setdefault("battery", "battery")
 
-        # Query supported values for power_mode and battery
+        # Query supported values for power_mode and battery (`llt feature set <key> -l`)
         for canonical in ("power_mode", "battery"):
             key = self._llt_features.get(canonical)
             if not key:
                 continue
-            v_rc, v_out, _ = _run_hidden([self._llt_exe, "feature", "-v", key], timeout=2.5)
+            v_rc, v_out, _ = _run_hidden([self._llt_exe, "feature", "set", key, "-l"], timeout=2.5)
             if v_rc == 0 and v_out:
                 vals = [v.strip() for v in re.split(r"[\r\n,]+", v_out) if v.strip()]
                 self._llt_values[canonical] = vals
@@ -330,9 +332,9 @@ class LegionController:
             assert self._llt_exe is not None
             key = self._llt_features.get("power_mode", "power-mode")
             aliases = {
-                "quiet": ["Quiet", "quiet", "Silent"],
-                "balanced": ["Balance", "Balanced", "balance"],
-                "performance": ["Performance", "performance", "Extreme"],
+                "quiet": ["quiet", "Quiet", "Silent"],
+                "balanced": ["balance", "Balance", "Balanced"],
+                "performance": ["performance", "Performance", "extreme", "Extreme"],
             }[normalized]
             llt_val = self._match_llt_value("power_mode", aliases, aliases[0])
 
@@ -359,9 +361,9 @@ class LegionController:
         assert self._llt_exe is not None
         key = self._llt_features.get("battery", "battery")
         if enabled:
-            val = self._match_llt_value("battery", ["Conservation", "conservation", "80"], "Conservation")
+            val = self._match_llt_value("battery", ["conservation", "Conservation", "80"], "conservation")
         else:
-            val = self._match_llt_value("battery", ["Normal", "normal", "100"], "Normal")
+            val = self._match_llt_value("battery", ["normal", "Normal", "100"], "normal")
 
         rc, out, err = _run_hidden([self._llt_exe, "feature", "set", key, val], timeout=4.0)
         if rc == 0:

@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw
 
 from autostart import is_autostart_enabled, toggle_autostart
 from config import APP_NAME, ConfigManager, get_bundle_dir, get_local_ip
+from tunnel import CloudTunnelManager
 
 
 def create_tray_icon_image(size: int = 64) -> Image.Image:
@@ -88,10 +89,11 @@ def print_console_qr(config_manager: ConfigManager) -> None:
 
 
 class QRPopupController:
-    """Thread-safe dark Tkinter popup displaying the QR code, IP, Port, and 6-digit PIN."""
+    """Thread-safe dark Tkinter popup displaying the QR code, Local IP, Cloud Internet URL, and 6-digit PIN."""
 
-    def __init__(self, config_manager: ConfigManager) -> None:
+    def __init__(self, config_manager: ConfigManager, tunnel: Optional[CloudTunnelManager] = None) -> None:
         self.config_manager = config_manager
+        self.tunnel = tunnel
         self._lock = threading.Lock()
         self._active = False
 
@@ -115,7 +117,7 @@ class QRPopupController:
             root.attributes("-topmost", True)
 
             # Center window on screen
-            win_w, win_h = 390, 560
+            win_w, win_h = 410, 625
             screen_w = root.winfo_screenwidth()
             screen_h = root.winfo_screenheight()
             x = max(0, (screen_w - win_w) // 2)
@@ -124,7 +126,7 @@ class QRPopupController:
 
             # Header
             header = tk.Frame(root, bg="#0B0D12")
-            header.pack(fill="x", padx=22, pady=(18, 8))
+            header.pack(fill="x", padx=22, pady=(16, 6))
 
             tk.Label(
                 header,
@@ -150,11 +152,11 @@ class QRPopupController:
 
             tk.Label(
                 root,
-                text="Отсканируйте QR-код в приложении на iPhone",
-                font=("Segoe UI", 10),
+                text="QR-код содержит локальный Wi-Fi и Интернет-адрес",
+                font=("Segoe UI", 9),
                 fg="#94A3B8",
                 bg="#0B0D12",
-            ).pack(pady=(0, 12))
+            ).pack(pady=(0, 10))
 
             # QR container card
             qr_card = tk.Frame(root, bg="#FFFFFF", bd=0, highlightthickness=2, highlightbackground="#00D4FF")
@@ -165,26 +167,45 @@ class QRPopupController:
 
             # Connection info card
             info_card = tk.Frame(root, bg="#131722", highlightthickness=1, highlightbackground="#232A3B")
-            info_card.pack(fill="x", padx=22, pady=(14, 10))
+            info_card.pack(fill="x", padx=22, pady=(12, 8))
 
             ip_var = tk.StringVar()
+            remote_var = tk.StringVar()
             pin_var = tk.StringVar()
             status_var = tk.StringVar(value="")
 
             tk.Label(
                 info_card,
-                text="ЛОКАЛЬНЫЙ АДРЕС ПК",
+                text="ЛОКАЛЬНАЯ СЕТЬ (WI-FI)",
                 font=("Segoe UI", 8, "bold"),
                 fg="#64748B",
                 bg="#131722",
-            ).pack(anchor="w", padx=14, pady=(10, 0))
+            ).pack(anchor="w", padx=14, pady=(8, 0))
             tk.Label(
                 info_card,
                 textvariable=ip_var,
-                font=("Consolas", 12, "bold"),
+                font=("Consolas", 11, "bold"),
                 fg="#F8FAFC",
                 bg="#131722",
-            ).pack(anchor="w", padx=14, pady=(2, 8))
+            ).pack(anchor="w", padx=14, pady=(1, 6))
+
+            tk.Label(
+                info_card,
+                text="УДАЛЁННЫЙ ДОСТУП (ИНТЕРНЕТ / 4G / 5G)",
+                font=("Segoe UI", 8, "bold"),
+                fg="#64748B",
+                bg="#131722",
+            ).pack(anchor="w", padx=14, pady=(0, 0))
+            remote_lbl = tk.Label(
+                info_card,
+                textvariable=remote_var,
+                font=("Consolas", 9, "bold"),
+                fg="#10B981",
+                bg="#131722",
+                wraplength=340,
+                justify="left",
+            )
+            remote_lbl.pack(anchor="w", padx=14, pady=(1, 6))
 
             tk.Label(
                 info_card,
@@ -196,38 +217,74 @@ class QRPopupController:
             tk.Label(
                 info_card,
                 textvariable=pin_var,
-                font=("Consolas", 20, "bold"),
+                font=("Consolas", 18, "bold"),
                 fg="#00D4FF",
                 bg="#131722",
-            ).pack(anchor="w", padx=14, pady=(0, 10))
+            ).pack(anchor="w", padx=14, pady=(0, 8))
 
             photo_holder: dict[str, object] = {}
+            last_qr_text: list[str] = [""]
 
-            def refresh_view() -> None:
+            def _get_remote_display() -> tuple[Optional[str], str, str]:
+                if self.tunnel is None:
+                    return None, "Выключен", "#64748B"
+                url = self.tunnel.get_public_url()
+                if url:
+                    return url, url, "#10B981"
+                st = self.tunnel.status
+                if st == "downloading":
+                    return None, "Загрузка cloudflared (~30 МБ)...", "#F59E0B"
+                if st == "connecting":
+                    return None, "Подключение к Cloudflare...", "#F59E0B"
+                if st == "error":
+                    return None, f"Ошибка: {self.tunnel.last_error or 'нет сети'}", "#FF2A4B"
+                return None, "Выключен (включите в трее)", "#64748B"
+
+            def refresh_view(force: bool = False) -> None:
                 cfg = self.config_manager.config
                 ip = get_local_ip()
+                r_url, r_text, r_color = _get_remote_display()
                 ip_var.set(f"{ip}:{cfg.port}")
+                remote_var.set(r_text)
+                remote_lbl.configure(fg=r_color)
                 pin_var.set(f"{cfg.token[:3]} {cfg.token[3:]}")
-                pil_img = generate_qr_pil_image(cfg.qr_string(), box_size=7).resize((220, 220), Image.Resampling.NEAREST)
-                tk_img = ImageTk.PhotoImage(pil_img)
-                photo_holder["img"] = tk_img
-                qr_label.configure(image=tk_img)
+
+                qr_str = cfg.qr_string(r_url)
+                if force or qr_str != last_qr_text[0]:
+                    last_qr_text[0] = qr_str
+                    pil_img = generate_qr_pil_image(qr_str, box_size=6).resize(
+                        (210, 210), Image.Resampling.NEAREST
+                    )
+                    tk_img = ImageTk.PhotoImage(pil_img)
+                    photo_holder["img"] = tk_img
+                    qr_label.configure(image=tk_img)
+
+            def poll_tunnel() -> None:
+                try:
+                    refresh_view(force=False)
+                    root.after(1500, poll_tunnel)
+                except Exception:
+                    pass
 
             def copy_info() -> None:
                 cfg = self.config_manager.config
                 ip = get_local_ip()
+                r_url = self.tunnel.get_public_url() if self.tunnel else None
+                txt = f"LAN: {ip}:{cfg.port} | PIN: {cfg.token}"
+                if r_url:
+                    txt += f" | Internet: {r_url}"
                 root.clipboard_clear()
-                root.clipboard_append(f"IP: {ip} | Port: {cfg.port} | PIN: {cfg.token}")
+                root.clipboard_append(txt)
                 status_var.set("Данные скопированы в буфер обмена")
 
             def regen_pin() -> None:
                 self.config_manager.regenerate_token()
-                refresh_view()
+                refresh_view(force=True)
                 status_var.set("Сгенерирован новый 6-значный PIN")
 
             # Action buttons
             btn_row = tk.Frame(root, bg="#0B0D12")
-            btn_row.pack(fill="x", padx=22, pady=(4, 6))
+            btn_row.pack(fill="x", padx=22, pady=(4, 4))
 
             tk.Button(
                 btn_row,
@@ -265,9 +322,10 @@ class QRPopupController:
                 font=("Segoe UI", 9),
                 fg="#10B981",
                 bg="#0B0D12",
-            ).pack(pady=(2, 8))
+            ).pack(pady=(2, 6))
 
-            refresh_view()
+            refresh_view(force=True)
+            root.after(1500, poll_tunnel)
             root.mainloop()
         except Exception:
             pass
@@ -283,10 +341,12 @@ class TrayApplication:
         self,
         config_manager: ConfigManager,
         qr_popup: QRPopupController,
+        tunnel: Optional[CloudTunnelManager],
         on_exit: Callable[[], None],
     ) -> None:
         self.config_manager = config_manager
         self.qr_popup = qr_popup
+        self.tunnel = tunnel
         self.on_exit = on_exit
         self._icon = None
 
@@ -307,8 +367,33 @@ class TrayApplication:
         def _pin_text(_item) -> str:
             return f"PIN-код: {self.config_manager.config.token}"
 
+        def _tunnel_status_text(_item) -> str:
+            if self.tunnel is None:
+                return "Интернет: выкл"
+            url = self.tunnel.get_public_url()
+            if url:
+                short = url.replace("https://", "")
+                return f"🌐 {short}"
+            if self.tunnel.status == "downloading":
+                return "🌐 Загрузка cloudflared..."
+            if self.tunnel.status == "connecting":
+                return "🌐 Подключение туннеля..."
+            return "🌐 Интернет: выкл"
+
         def _on_show_qr(icon, item) -> None:
             self.qr_popup.show()
+
+        def _on_toggle_remote(icon, item) -> None:
+            if self.tunnel is None:
+                return
+            if self.tunnel.is_running():
+                self.tunnel.stop()
+                self.config_manager.config.remote_access_enabled = False
+            else:
+                self.config_manager.config.remote_access_enabled = True
+                self.tunnel.start()
+            self.config_manager.save()
+            icon.update_menu()
 
         def _on_open_macros(icon, item) -> None:
             self._open_macros_file()
@@ -324,8 +409,14 @@ class TrayApplication:
         menu = pystray.Menu(
             pystray.MenuItem(_status_text, lambda *_: None, enabled=False),
             pystray.MenuItem(_pin_text, lambda *_: None, enabled=False),
+            pystray.MenuItem(_tunnel_status_text, lambda *_: None, enabled=False),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Показать QR-код подключения", _on_show_qr, default=True),
+            pystray.MenuItem(
+                "Доступ через Интернет (Cloudflare)",
+                _on_toggle_remote,
+                checked=lambda _item: bool(self.tunnel and self.tunnel.is_running()),
+            ),
             pystray.MenuItem("Открыть macros.json", _on_open_macros),
             pystray.MenuItem(
                 "Автозапуск",

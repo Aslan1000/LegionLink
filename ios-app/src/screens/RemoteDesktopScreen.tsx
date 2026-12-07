@@ -45,6 +45,7 @@ const QUALITY_PRESETS: Record<
 };
 
 const QUICK_KEYS: Array<{ label: string; keys: string[] }> = [
+  { label: 'Пробел', keys: ['space'] },
   { label: 'Enter', keys: ['enter'] },
   { label: '⌫', keys: ['backspace'] },
   { label: 'Esc', keys: ['esc'] },
@@ -62,7 +63,7 @@ const QUICK_KEYS: Array<{ label: string; keys: string[] }> = [
 ];
 
 export const RemoteDesktopScreen: React.FC<RemoteDesktopScreenProps> = ({ onOpenConnect }) => {
-  const { status, profile, latencyMs } = useLegion();
+  const { status, profile, activeTransport, latencyMs, getScreenWsUrl } = useLegion();
 
   const [streamState, setStreamState] = useState<'idle' | 'connecting' | 'live' | 'error'>('idle');
   const [frameUri, setFrameUri] = useState<string | null>(null);
@@ -135,9 +136,16 @@ export const RemoteDesktopScreen: React.FC<RemoteDesktopScreenProps> = ({ onOpen
 
     let closedByCleanup = false;
     const preset = QUALITY_PRESETS[qualityKey];
-    const url = `ws://${profile.ip.trim()}:${profile.port}/ws/screen?token=${encodeURIComponent(
-      profile.token.trim()
-    )}&fps=${preset.fps}&quality=${preset.quality}&width=${preset.width}&monitor=${activeMonitor}`;
+    const url = getScreenWsUrl({
+      fps: preset.fps,
+      quality: preset.quality,
+      width: preset.width,
+      monitor: activeMonitor,
+    });
+    if (!url) {
+      setStreamState('error');
+      return;
+    }
 
     setStreamState('connecting');
     const ws = new WebSocket(url);
@@ -200,7 +208,7 @@ export const RemoteDesktopScreen: React.FC<RemoteDesktopScreenProps> = ({ onOpen
         screenWsRef.current = null;
       }
     };
-  }, [status, profile?.ip, profile?.port, profile?.token]);
+  }, [status, activeTransport, profile?.ip, profile?.port, profile?.remoteUrl, profile?.token, getScreenWsUrl]);
 
   // Push live quality / monitor / pause changes without reconnecting WebSocket
   const applyQuality = (key: QualityPresetKey) => {
@@ -372,6 +380,13 @@ export const RemoteDesktopScreen: React.FC<RemoteDesktopScreenProps> = ({ onOpen
     sendInput('text', { text: typedText });
     setTypedText('');
     Haptics.selectionAsync().catch(() => {});
+  };
+
+  const handlePasteText = () => {
+    if (!typedText) return;
+    sendInput('paste_text', { text: typedText });
+    setTypedText('');
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
   };
 
   const handleViewportLayout = (e: LayoutChangeEvent) => {
@@ -681,14 +696,30 @@ export const RemoteDesktopScreen: React.FC<RemoteDesktopScreenProps> = ({ onOpen
                   <TextInput
                     value={typedText}
                     onChangeText={setTypedText}
-                    placeholder="Введите текст (RU / EN)..."
+                    placeholder="Текст (RU / EN с пробелами)..."
                     placeholderTextColor={COLORS.textMuted}
                     style={styles.textInput}
                     returnKeyType="send"
-                    onSubmitEditing={handleSendText}
+                    onSubmitEditing={handlePasteText}
                     autoCorrect={false}
+                    spellCheck={false}
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    textContentType="none"
+                    smartInsertDelete={false}
                   />
-                  <Pressable onPress={handleSendText} style={styles.sendTextBtn}>
+                  <Pressable
+                    onPress={handlePasteText}
+                    style={styles.pasteTextBtn}
+                    accessibilityLabel="Вставить мгновенно"
+                  >
+                    <Ionicons name="clipboard-outline" size={16} color={COLORS.bg} />
+                  </Pressable>
+                  <Pressable
+                    onPress={handleSendText}
+                    style={styles.sendTextBtn}
+                    accessibilityLabel="Ввести посимвольно"
+                  >
                     <Ionicons name="send" size={16} color={COLORS.bg} />
                   </Pressable>
                 </View>
@@ -1026,6 +1057,14 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
     color: COLORS.textPrimary,
     fontSize: 14,
+  },
+  pasteTextBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 10,
+    backgroundColor: COLORS.green,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   sendTextBtn: {
     width: 40,

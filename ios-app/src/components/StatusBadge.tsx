@@ -1,5 +1,6 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useLegion } from '../context/LegionContext';
 import { COLORS } from '../theme';
 import { ConnectionStatus } from '../types';
 
@@ -10,17 +11,25 @@ interface StatusBadgeProps {
 }
 
 export const StatusBadge: React.FC<StatusBadgeProps> = ({ status, latencyMs, onPress }) => {
+  const { activeTransport } = useLegion();
+  const isWeb = activeTransport === 'internet';
+
   const config = {
     connected: {
-      dot: COLORS.green,
-      bg: COLORS.greenSoft,
-      text: latencyMs != null ? `ONLINE · ${latencyMs}ms` : 'ONLINE',
-      textColor: COLORS.green,
+      dot: isWeb ? COLORS.cyan : COLORS.green,
+      bg: isWeb ? COLORS.cyanSoft : COLORS.greenSoft,
+      text:
+        latencyMs != null
+          ? `${isWeb ? 'WEB' : 'LAN'} · ${latencyMs}ms`
+          : isWeb
+          ? 'WEB ONLINE'
+          : 'LAN ONLINE',
+      textColor: isWeb ? COLORS.cyan : COLORS.green,
     },
     connecting: {
       dot: COLORS.amber,
       bg: COLORS.amberSoft,
-      text: 'ПОДКЛЮЧЕНИЕ...',
+      text: isWeb ? 'ИНТЕРНЕТ...' : 'ПОДКЛЮЧЕНИЕ...',
       textColor: COLORS.amber,
     },
     error: {
