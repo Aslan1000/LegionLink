@@ -1,0 +1,76 @@
+name: Build Android APK (LegionLink)
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'ios-app/**'
+      - '.github/workflows/build-android-apk.yml'
+  workflow_dispatch:
+
+jobs:
+  build-android-apk:
+    name: Build LegionLink-Android.apk (Ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    env:
+      CI: true
+      EXPO_NO_TELEMETRY: 1
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install JavaScript dependencies
+        working-directory: ios-app
+        run: npm install --no-audit --no-fund
+
+      - name: Generate native Android project (Expo Prebuild)
+        working-directory: ios-app
+        run: npx expo prebuild --platform android --clean --non-interactive
+
+      - name: Verify cleartext local Wi-Fi flag in AndroidManifest
+        working-directory: ios-app
+        run: |
+          grep -n "usesCleartextTraffic" android/app/src/main/AndroidManifest.xml
+
+      - name: Build Release APK via Gradle
+        working-directory: ios-app/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Prepare installable LegionLink-Android.apk
+        working-directory: ios-app
+        run: |
+          APK_PATH="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            APK_PATH=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          fi
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "ERROR: Built Android APK not found!"
+            exit 1
+          fi
+          echo "Found APK: $APK_PATH"
+          cp "$APK_PATH" LegionLink-Android.apk
+          ls -lh LegionLink-Android.apk
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LegionLink-Android-apk
+          path: ios-app/LegionLink-Android.apk
+          retention-days: 30
+          if-no-files-found: error

@@ -4,8 +4,10 @@ import {
   Alert,
   Image,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
   TextInput,
@@ -313,7 +315,7 @@ export const MacroEditorModal: React.FC<MacroEditorModalProps> = ({
 
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-      <View style={styles.modalRoot}>
+      <View style={[styles.modalRoot, Platform.OS === 'android' && { paddingTop: StatusBar.currentHeight || 0 }]}>
         {/* Top Header */}
         <View style={styles.modalHeader}>
           <Pressable onPress={onClose} hitSlop={10}>

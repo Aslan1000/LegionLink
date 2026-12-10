@@ -562,7 +562,7 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onConnected }) => 
               onChangeText={setIp}
               placeholder="192.168.0.13"
               placeholderTextColor={COLORS.textMuted}
-              keyboardType="numbers-and-punctuation"
+              keyboardType={Platform.OS === 'ios' ? 'numbers-and-punctuation' : 'url'}
               autoCapitalize="none"
               autoCorrect={false}
               style={styles.input}

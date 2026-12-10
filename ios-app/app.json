@@ -30,15 +30,21 @@
     },
     "android": {
       "package": "com.legionlink.mobile",
+      "versionCode": 1,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#0B0D12"
       },
       "permissions": [
-        "android.permission.CAMERA"
+        "android.permission.CAMERA",
+        "android.permission.INTERNET",
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.VIBRATE",
+        "android.permission.READ_MEDIA_IMAGES"
       ]
     },
     "plugins": [
+      "./plugins/withAndroidCleartext",
       [
         "expo-camera",
         {

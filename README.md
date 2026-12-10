@@ -178,6 +178,16 @@ pc-agent\dist\LegionLink.exe
 
 ---
 
+## Часть 3.5. Автоматическая сборка `.apk` для Android (GitHub Actions)
+
+Тот же мобильный клиент (`ios-app/`) полностью адаптирован под **Android** (включая `usesCleartextTraffic` для локального Wi-Fi, разрешения камеры/галереи/вибрации, 30–45 FPS удалённый экран, список ПК и конструктор макросов).
+
+1. После пуша через `push_to_github.bat` на GitHub Actions автоматически запускается workflow **Build Android APK (LegionLink)** (на `ubuntu-latest`, собирается за ~4–6 минут).
+2. Откройте вкладку **Actions** → **Build Android APK (LegionLink)** → внизу в **Artifacts** скачайте **`LegionLink-Android-apk`** и распакуйте ZIP.
+3. Перекиньте **`LegionLink-Android.apk`** на Android-смартфон и откройте его — приложение установится в 1 нажатие (без переподписи каждые 7 дней!).
+
+---
+
 ## Часть 4. Компактное приложение для Apple Watch (`watch-app/` и `/watch`)
 
 В проекте есть **два способа** управлять ноутбуком с Apple Watch:
