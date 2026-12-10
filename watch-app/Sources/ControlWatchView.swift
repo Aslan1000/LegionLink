@@ -102,14 +102,14 @@ struct ControlWatchView: View {
                     isContinuous: false,
                     isHapticFeedbackEnabled: true
                 )
-                .onChange(of: crownVolume) { _, newValue in
+                .onChange(of: crownVolume) { newValue in
                     let rounded = Int(round(newValue))
                     if abs(rounded - lastSentVolume) >= 2 {
                         lastSentVolume = rounded
                         client.sendCommand("volume_set", params: ["level": rounded], haptic: nil)
                     }
                 }
-                .onChange(of: client.telemetry?.audio?.volume) { _, serverVol in
+                .onChange(of: client.telemetry?.audio?.volume) { serverVol in
                     if let v = serverVol, abs(v - Int(round(crownVolume))) >= 3 {
                         crownVolume = Double(v)
                         lastSentVolume = v
