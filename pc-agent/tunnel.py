@@ -162,10 +162,30 @@ class CloudTunnelManager:
                     pass
         self._set_state("stopped", None, None)
 
+    def _cleanup_stale_cloudflared(self, binary: Path) -> None:
+        """Terminate any orphaned cloudflared.exe left behind if LegionLink was force-killed."""
+        if sys.platform != "win32":
+            return
+        try:
+            import psutil
+
+            target_path = str(binary.resolve()).lower()
+            for proc in psutil.process_iter(["pid", "name", "exe"]):
+                try:
+                    exe = (proc.info.get("exe") or "").lower()
+                    if exe == target_path:
+                        proc.terminate()
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
     def _run_loop(self) -> None:
         binary = self._ensure_cloudflared()
         if not binary or self._stop_event.is_set():
             return
+
+        self._cleanup_stale_cloudflared(binary)
 
         while not self._stop_event.is_set():
             self._set_state("connecting", None, None)

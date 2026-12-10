@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import hmac
 import json
 import logging
 import socket
+import threading
 import time
-from collections import defaultdict
-from typing import Any, Optional
+from collections import defaultdict, deque
+from typing import Any, Callable, Optional
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
 
 from config import ConfigManager, get_local_ip
 from legion_control import LegionController
@@ -21,6 +24,7 @@ from remote_desktop import RemoteDesktopController
 from system_control import SystemController
 from telemetry import TelemetryCollector
 from tunnel import CloudTunnelManager
+from watch_web import WATCH_HTML
 
 logger = logging.getLogger("legionlink.server")
 
@@ -66,12 +70,19 @@ class LegionLinkServer:
         self.tunnel = tunnel
         self.remote_desktop = RemoteDesktopController()
         self.rate_limiter = AuthRateLimiter()
+        self.on_show_window: Optional[Callable[[], None]] = None
 
         self.clients: set[WebSocket] = set()
+        self._state_lock = threading.Lock()
+        self._client_meta: dict[int, dict[str, Any]] = {}
+        self._screen_sessions: dict[int, dict[str, Any]] = {}
+        self._event_log: deque[str] = deque(maxlen=80)
+        self._last_telemetry: Optional[dict[str, Any]] = None
         self._broadcast_task: Optional[asyncio.Task] = None
         self._stop_event = asyncio.Event()
+        self.add_event("Сервер LegionLink инициализирован")
 
-        self.app = FastAPI(title="LegionLink PC Agent", version="1.0.0", docs_url=None, redoc_url=None)
+        self.app = FastAPI(title="LegionLink PC Agent", version="1.2.0", docs_url=None, redoc_url=None)
         self.app.add_middleware(
             CORSMiddleware,
             allow_origins=["*"],
@@ -86,6 +97,47 @@ class LegionLinkServer:
         if not provided or not expected:
             return False
         return hmac.compare_digest(str(provided).strip(), str(expected).strip())
+
+    def add_event(self, text: str) -> None:
+        ts = datetime.datetime.now().strftime("%H:%M:%S")
+        with self._state_lock:
+            self._event_log.append(f"[{ts}] {text}")
+
+    def get_connected_clients_snapshot(self) -> list[dict[str, Any]]:
+        with self._state_lock:
+            screen_ips = {s["ip"] for s in self._screen_sessions.values()}
+            items: list[dict[str, Any]] = []
+            for meta in self._client_meta.values():
+                items.append({
+                    **meta,
+                    "screen_active": meta["ip"] in screen_ips,
+                })
+            return items
+
+    def get_screen_clients_count(self) -> int:
+        with self._state_lock:
+            return len(self._screen_sessions)
+
+    def get_event_log(self) -> list[str]:
+        with self._state_lock:
+            return list(self._event_log)
+
+    def get_latest_telemetry(self) -> Optional[dict[str, Any]]:
+        with self._state_lock:
+            return self._last_telemetry
+
+    @staticmethod
+    def _extract_client_info(websocket: WebSocket) -> tuple[str, str]:
+        """Return (display_ip, transport_label ['Интернет (Cloudflare)' | 'Wi-Fi (LAN)'])."""
+        headers = {k.lower(): v for k, v in websocket.headers.items()}
+        cf_ip = headers.get("cf-connecting-ip")
+        xff = headers.get("x-forwarded-for", "").split(",")[0].strip()
+        peer_ip = websocket.client.host if websocket.client else "unknown"
+        if cf_ip:
+            return cf_ip, "Интернет (Cloudflare)"
+        if xff and peer_ip in ("127.0.0.1", "::1"):
+            return xff, "Интернет (Туннель)"
+        return peer_ip, "Wi-Fi (LAN)"
 
     def _register_routes(self) -> None:
         @self.app.on_event("startup")
@@ -112,8 +164,23 @@ class LegionLinkServer:
                 "status": "ok",
                 "host": self.config_manager.config.device_name or socket.gethostname(),
                 "ip": get_local_ip(),
-                "version": "1.0.0",
+                "version": "1.2.0",
             }
+
+        @self.app.get("/watch", response_class=HTMLResponse)
+        async def watch_web_ui() -> HTMLResponse:
+            """Compact zero-install OLED Apple Watch web interface."""
+            return HTMLResponse(content=WATCH_HTML)
+
+        @self.app.post("/api/show-window")
+        async def api_show_window(request: Request) -> dict[str, Any]:
+            # Strictly localhost-only so a second double-click brings up the existing dashboard
+            host = request.client.host if request.client else ""
+            if host not in ("127.0.0.1", "::1"):
+                return {"ok": False}
+            if self.on_show_window:
+                self.on_show_window()
+            return {"ok": True}
 
         @self.app.websocket("/ws")
         async def ws_endpoint(websocket: WebSocket) -> None:
@@ -151,8 +218,18 @@ class LegionLinkServer:
                 return
 
             self.rate_limiter.reset(client_ip)
+            disp_ip, transport_lbl = self._extract_client_info(websocket)
+            ws_key = id(websocket)
             self.clients.add(websocket)
-            logger.info("Client connected from %s (total=%d)", client_ip, len(self.clients))
+            with self._state_lock:
+                self._client_meta[ws_key] = {
+                    "ip": disp_ip,
+                    "transport": transport_lbl,
+                    "connected_at": datetime.datetime.now().strftime("%H:%M:%S"),
+                    "last_action": "Подключён",
+                }
+            self.add_event(f"Подключился iPhone ({disp_ip} • {transport_lbl})")
+            logger.info("Client connected from %s (%s) (total=%d)", disp_ip, transport_lbl, len(self.clients))
 
             try:
                 # Send initial hello + macros + remote_url + immediate telemetry snapshot
@@ -194,6 +271,10 @@ class LegionLinkServer:
                 logger.warning("WebSocket error for %s: %s", client_ip, exc)
             finally:
                 self.clients.discard(websocket)
+                with self._state_lock:
+                    meta = self._client_meta.pop(ws_key, None)
+                if meta:
+                    self.add_event(f"Отключился клиент ({meta['ip']})")
                 logger.info("Client disconnected: %s (total=%d)", client_ip, len(self.clients))
 
         @self.app.websocket("/ws/screen")
@@ -212,6 +293,15 @@ class LegionLinkServer:
                 return
 
             self.rate_limiter.reset(client_ip)
+            scr_ip, scr_transport = self._extract_client_info(websocket)
+            scr_key = id(websocket)
+            with self._state_lock:
+                self._screen_sessions[scr_key] = {
+                    "ip": scr_ip,
+                    "transport": scr_transport,
+                    "started_at": datetime.datetime.now().strftime("%H:%M:%S"),
+                }
+            self.add_event(f"Открыт AnyDesk-экран ({scr_ip} • {scr_transport})")
             raw_mode = websocket.query_params.get("raw", "0") == "1"
             state: dict[str, Any] = {
                 "fps": max(2, min(60, int(websocket.query_params.get("fps", "30")))),
@@ -347,6 +437,9 @@ class LegionLinkServer:
                 sender_task.cancel()
                 receiver_task.cancel()
                 capture_pool.shutdown(wait=False)
+                with self._state_lock:
+                    self._screen_sessions.pop(scr_key, None)
+                self.add_event(f"Закрыт AnyDesk-экран ({scr_ip})")
 
     async def _telemetry_loop(self) -> None:
         """Broadcast hardware telemetry every 1.5 seconds when at least one client is connected."""
@@ -357,6 +450,8 @@ class LegionLinkServer:
                     snapshot = await asyncio.to_thread(self.telemetry.collect, False)
                     if self.tunnel:
                         snapshot["system"]["remote_url"] = self.tunnel.get_public_url()
+                    with self._state_lock:
+                        self._last_telemetry = snapshot
                     message = {
                         "type": "telemetry",
                         "timestamp": time.time(),
@@ -410,6 +505,12 @@ class LegionLinkServer:
             return
 
         ok, text, extra = await asyncio.to_thread(self._dispatch_command, action, params)
+        if action not in ("refresh_telemetry", "get_macros", "list_installed_apps"):
+            self.add_event(f"Команда: {text}")
+            with self._state_lock:
+                meta = self._client_meta.get(id(websocket))
+                if meta:
+                    meta["last_action"] = text[:44]
         await websocket.send_json({
             "type": "ack",
             "id": cmd_id,

@@ -1,0 +1,37 @@
+name: LegionLinkWatch
+options:
+  bundleIdPrefix: com.legionlink.mobile
+  deploymentTarget:
+    watchOS: "10.0"
+
+targets:
+  LegionLinkWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - path: Sources
+    settings:
+      base:
+        PRODUCT_NAME: LegionLinkWatch
+        PRODUCT_BUNDLE_IDENTIFIER: com.legionlink.mobile.watchkitapp
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.9"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "4"
+        SUPPORTED_PLATFORMS: "watchos watchsimulator"
+        INFOPLIST_KEY_CFBundleDisplayName: LegionLink
+        INFOPLIST_KEY_WKApplication: true
+        INFOPLIST_KEY_WKCompanionAppBundleIdentifier: com.legionlink.mobile
+        INFOPLIST_KEY_WKRunsIndependentlyOfCompanionApp: true
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: LegionLink
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: com.legionlink.mobile
+        WKRunsIndependentlyOfCompanionApp: true
+        NSLocalNetworkUsageDescription: "LegionLink использует локальную Wi-Fi сеть для связи с ноутбуком Lenovo Legion."
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSAllowsArbitraryLoads: true

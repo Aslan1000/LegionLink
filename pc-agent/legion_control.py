@@ -52,7 +52,13 @@ class _GUID(ctypes.Structure):
 
 
 def _decode_windows_output(raw: bytes) -> str:
-    for enc in ("utf-8", locale.getpreferredencoding(False), "cp866", "cp1251"):
+    # Console tools like powercfg.exe emit Windows OEM code page (cp866 on Russian Windows),
+    # whereas cp1251 accepts any byte sequence and produces mojibake if tried before oem/cp866!
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    for enc in ("oem", "cp866", locale.getpreferredencoding(False), "cp1251"):
         try:
             return raw.decode(enc)
         except Exception:
@@ -206,17 +212,15 @@ class LegionController:
 
         guid_match = GUID_RE.search(out)
         guid = guid_match.group(1).lower() if guid_match else ""
+        known = {
+            WIN_POWER_PLANS["quiet"]: "Экономия энергии",
+            WIN_POWER_PLANS["balanced"]: "Сбалансированная",
+            WIN_POWER_PLANS["performance"]: "Высокая производительность",
+            WIN_POWER_PLANS["ultimate"]: "Максимальная производительность",
+        }
         name_match = PLAN_NAME_RE.search(out)
-        name = name_match.group(1).strip() if name_match else ""
-
-        if not name:
-            known = {
-                WIN_POWER_PLANS["quiet"]: "Экономия энергии",
-                WIN_POWER_PLANS["balanced"]: "Сбалансированная",
-                WIN_POWER_PLANS["performance"]: "Высокая производительность",
-                WIN_POWER_PLANS["ultimate"]: "Максимальная производительность",
-            }
-            name = known.get(guid, "Сбалансированная")
+        parsed_name = name_match.group(1).strip() if name_match else ""
+        name = known.get(guid) or parsed_name or "Сбалансированная"
 
         self._cached_win_plan = (guid, name)
         return guid, name

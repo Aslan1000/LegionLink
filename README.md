@@ -178,6 +178,25 @@ pc-agent\dist\LegionLink.exe
 
 ---
 
+## Часть 4. Компактное приложение для Apple Watch (`watch-app/` и `/watch`)
+
+В проекте есть **два способа** управлять ноутбуком с Apple Watch:
+
+### Способ 1 — Мгновенный запуск БЕЗ Mac и Xcode (через встроенный `/watch`)
+Так как Apple ограничивает sideload watchOS-приложений через SideStore/AltStore (без Mac с Xcode часы не принимают неподписанные watchOS `.ipa`), в **`LegionLink.exe`** встроен отдельный компактный OLED-интерфейс для Apple Watch по адресу **`/watch`**:
+1. Отправьте себе в **iMessage / Почту / Telegram** ссылку (с вашим Cloudflare-адресом или локальным IP):
+   ```text
+   https://<ВАШ_CLOUDFLARE_АДРЕС>/watch?token=<ВАШ_PIN>
+   ```
+   *(или по домашнему Wi-Fi: `http://192.168.0.13:8765/watch?token=<ВАШ_PIN>`)*
+2. Откройте сообщение на **Apple Watch** и нажмите на ссылку — откроется компактный чёрный OLED-пульт: датчики CPU/GPU/ОЗУ/АКБ/Гц, режимы `Тихий / Баланс / Турбо`, `АКБ 80%`, громкость, медиа, блокировка/сон и макросы!
+
+### Способ 2 — Нативное SwiftUI-приложение `watchOS 10+` (`watch-app/`)
+- Исходники на чистом **SwiftUI** (`watch-app/Sources/`) с поддержкой **Digital Crown для плавной регулировки громкости ПК**, тактильного отклика часов (Haptics), круговых датчиков `Gauge`, автоматического переключения Wi-Fi ↔ Интернет (Cloudflare) и синхронизации макросов.
+- Готовый workflow **`.github/workflows/build-watch.yml`** собирает `LegionLinkWatch-unsigned.ipa` на `macos-latest` через `XcodeGen` + `xcodebuild -sdk watchos` (или откройте `watch-app/` через `xcodegen generate` в Xcode на Mac для прямой установки на Apple Watch).
+
+---
+
 ## Подключение iPhone к ноутбуку
 1. Запустите `LegionLink` на ноутбуке и откройте **QR-код** через иконку в трее.
 2. Запустите **LegionLink** на iPhone → вкладка **ПК** → наведите камеру на QR-код.

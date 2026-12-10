@@ -1,0 +1,183 @@
+name: Build Apple Watch App (LegionLinkWatch + Combined IPA)
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'watch-app/**'
+      - '.github/workflows/build-watch.yml'
+  workflow_dispatch:
+
+jobs:
+  build-watchos:
+    name: Build LegionLinkWatch + Combined iPhone+Watch IPA (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 35
+
+    env:
+      CI: true
+      EXPO_NO_TELEMETRY: 1
+      RCT_NO_LAUNCH_PACKAGER: 1
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      # --- 1. Build native SwiftUI watchOS .app ---
+      - name: Generate Xcode project for watchOS
+        working-directory: watch-app
+        run: xcodegen generate
+
+      - name: Build unsigned Release watchOS .app
+        working-directory: watch-app
+        run: |
+          xcodebuild \
+            -project LegionLinkWatch.xcodeproj \
+            -scheme LegionLinkWatch \
+            -configuration Release \
+            -sdk watchos \
+            -destination "generic/platform=watchOS" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            EXPANDED_CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Package standalone watchOS .ipa
+        working-directory: watch-app
+        run: |
+          WATCH_APP=$(find build/Build/Products/Release-watchos -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$WATCH_APP" ]; then
+            echo "ERROR: Built watchOS .app not found!"
+            exit 1
+          fi
+          echo "Found watchOS app: $WATCH_APP"
+
+          rm -rf ipa_staging LegionLinkWatch-standalone-unsigned.ipa
+          mkdir -p ipa_staging/Payload
+          cp -R "$WATCH_APP" ipa_staging/Payload/
+          find ipa_staging/Payload -name "_CodeSignature" -type d -exec rm -rf {} +
+
+          (cd ipa_staging && zip -r -y ../LegionLinkWatch-standalone-unsigned.ipa Payload)
+          ls -lh LegionLinkWatch-standalone-unsigned.ipa
+
+      # --- 2. Build iOS .app and embed Watch/LegionLinkWatch.app inside ---
+      - name: Install iOS JavaScript dependencies
+        working-directory: ios-app
+        run: npm install --no-audit --no-fund
+
+      - name: Generate native iOS project (Expo Prebuild)
+        working-directory: ios-app
+        run: npx expo prebuild --platform ios --clean --non-interactive
+
+      - name: Disable code signing for all Pod targets
+        working-directory: ios-app/ios
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          podfile = Path("Podfile")
+          lines = podfile.read_text(encoding="utf-8").splitlines(keepends=True)
+          if "CODE_SIGNING_ALLOWED" not in "".join(lines):
+              post_idx = None
+              post_indent = ""
+              for i, line in enumerate(lines):
+                  m = re.match(r"^(\s*)post_install\s+do\s+\|installer\|", line)
+                  if m:
+                      post_idx = i
+                      post_indent = m.group(1)
+                      break
+              if post_idx is not None:
+                  close_idx = None
+                  for j in range(post_idx + 1, len(lines)):
+                      if re.match(rf"^{re.escape(post_indent)}end\s*$", lines[j]):
+                          close_idx = j
+                          break
+                  insert_at = close_idx if close_idx is not None else len(lines)
+                  block = (
+                      f"{post_indent}  installer.pods_project.targets.each do |target|\n"
+                      f"{post_indent}    target.build_configurations.each do |config|\n"
+                      f"{post_indent}      config.build_settings['CODE_SIGNING_ALLOWED'] = 'NO'\n"
+                      f"{post_indent}      config.build_settings['CODE_SIGNING_REQUIRED'] = 'NO'\n"
+                      f"{post_indent}      config.build_settings['CODE_SIGN_IDENTITY'] = ''\n"
+                      f"{post_indent}      config.build_settings['EXPANDED_CODE_SIGN_IDENTITY'] = ''\n"
+                      f"{post_indent}    end\n"
+                      f"{post_indent}  end\n"
+                  )
+                  lines.insert(insert_at, block)
+                  podfile.write_text("".join(lines), encoding="utf-8")
+          PY
+
+      - name: Install CocoaPods dependencies
+        working-directory: ios-app/ios
+        run: pod install
+
+      - name: Build unsigned Release iOS .app
+        working-directory: ios-app/ios
+        run: |
+          export NODE_BINARY="$(which node)"
+          WORKSPACE=$(find . -maxdepth 1 -name "*.xcworkspace" | head -n 1)
+          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
+
+          xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            EXPANDED_CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            build
+
+      - name: Embed LegionLinkWatch.app into LegionLink.app/Watch and package combined .ipa
+        run: |
+          IOS_APP=$(find ios-app/ios/build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          WATCH_APP=$(find watch-app/build/Build/Products/Release-watchos -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$IOS_APP" ] || [ -z "$WATCH_APP" ]; then
+            echo "ERROR: Missing IOS_APP=$IOS_APP or WATCH_APP=$WATCH_APP"
+            exit 1
+          fi
+
+          rm -rf combined_staging LegionLink-iPhone+Watch-unsigned.ipa
+          mkdir -p combined_staging/Payload
+          cp -R "$IOS_APP" combined_staging/Payload/
+          IOS_APP_NAME=$(basename "$IOS_APP")
+
+          mkdir -p "combined_staging/Payload/$IOS_APP_NAME/Watch"
+          cp -R "$WATCH_APP" "combined_staging/Payload/$IOS_APP_NAME/Watch/"
+
+          find combined_staging/Payload -name "_CodeSignature" -type d -exec rm -rf {} +
+          (cd combined_staging && zip -r -y ../LegionLink-iPhone+Watch-unsigned.ipa Payload)
+          ls -lh LegionLink-iPhone+Watch-unsigned.ipa
+
+      - name: Upload Standalone Watch IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: LegionLinkWatch-standalone-ipa
+          path: watch-app/LegionLinkWatch-standalone-unsigned.ipa
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload Combined iPhone + Apple Watch IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: LegionLink-iPhone-and-Watch-ipa
+          path: LegionLink-iPhone+Watch-unsigned.ipa
+          retention-days: 30
+          if-no-files-found: error

@@ -280,9 +280,23 @@ class RemoteDesktopController:
         self._last_monitor_rect: dict[str, int] = {"left": 0, "top": 0, "width": 1920, "height": 1080}
         self._tls = threading.local()
 
+    def _attach_input_desktop(self) -> None:
+        """Bind current worker thread to the active interactive Windows desktop (fixes BitBlt & input)."""
+        if sys.platform != "win32":
+            return
+        try:
+            user32 = ctypes.windll.user32
+            hdesk = user32.OpenInputDesktop(0, False, 0x01FF)
+            if hdesk:
+                user32.SetThreadDesktop(hdesk)
+                user32.CloseDesktop(hdesk)
+        except Exception:
+            pass
+
     def _get_mss(self):
         sct = getattr(self._tls, "sct", None)
         if sct is None:
+            self._attach_input_desktop()
             import mss
 
             sct = mss.mss()
@@ -338,8 +352,9 @@ class RemoteDesktopController:
             raw = sct.grab(mon)
             img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
         except Exception:
-            # Reset broken mss handle and fallback to Pillow ImageGrab
+            # Reset broken mss handle, re-attach to input desktop, and fallback to Pillow ImageGrab
             self._tls.sct = None
+            self._attach_input_desktop()
             try:
                 from PIL import ImageGrab
 
@@ -470,6 +485,9 @@ class RemoteDesktopController:
 
     def handle_input(self, msg: dict[str, Any]) -> None:
         """Process a single remote desktop input event from the iPhone client."""
+        if not getattr(self._tls, "input_attached", False):
+            self._attach_input_desktop()
+            self._tls.input_attached = True
         itype = str(msg.get("event", "")).lower()
 
         if itype == "move":
