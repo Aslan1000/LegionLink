@@ -226,11 +226,14 @@ function connect() {
   }
   localStorage.setItem('ll_watch_pin', token);
   const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
-  const url = proto + location.host + '/ws?token=' + encodeURIComponent(token);
+  const url = proto + location.host + '/ws';
   setStatus('...', '');
   try { ws && ws.close(); } catch(e) {}
   ws = new WebSocket(url);
-  ws.onopen = () => setStatus('ONLINE', 'ok');
+  ws.onopen = () => {
+    ws.send(JSON.stringify({ type: 'auth', token }));
+    setStatus('ONLINE', 'ok');
+  };
   ws.onmessage = (ev) => {
     try {
       const m = JSON.parse(ev.data);
@@ -287,21 +290,26 @@ function renderTelemetry(d) {
   bc.classList.toggle('on', consState);
 }
 
+function safeHex(c) {
+  return /^#[0-9a-fA-F]{6}$/.test(c || '') ? c : '#00D4FF';
+}
+
 function renderMacros(list) {
   const grid = document.getElementById('macroGrid');
   grid.innerHTML = '';
   list.forEach(m => {
+    const col = safeHex(m.color);
     const el = document.createElement('div');
     el.className = 'mtile';
-    el.style.borderColor = (m.color || '#00D4FF') + '66';
+    el.style.borderColor = col + '66';
     el.onclick = () => cmd('run_macro', { id: m.id });
-    if (m.image) {
+    if (typeof m.image === 'string' && m.image.startsWith('data:image/')) {
       const img = document.createElement('img');
       img.src = m.image;
       el.appendChild(img);
     } else {
       const dot = document.createElement('div');
-      dot.style.cssText = 'width:22px;height:22px;border-radius:7px;margin:0 auto 4px;background:' + (m.color || '#00D4FF') + '33;border:1px solid ' + (m.color || '#00D4FF') + ';line-height:20px;font-size:11px;color:' + (m.color || '#00D4FF');
+      dot.style.cssText = 'width:22px;height:22px;border-radius:7px;margin:0 auto 4px;background:' + col + '33;border:1px solid ' + col + ';line-height:20px;font-size:11px;color:' + col;
       dot.textContent = '⚡';
       el.appendChild(dot);
     }

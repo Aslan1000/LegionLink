@@ -484,48 +484,55 @@ class RemoteDesktopController:
             user32.mouse_event(MOUSEEVENTF_HWHEEL, 0, 0, int(dx) * 120, 0)
 
     def handle_input(self, msg: dict[str, Any]) -> None:
-        """Process a single remote desktop input event from the iPhone client."""
+        """Process a single remote desktop input event from the mobile client with bounds checks."""
         if not getattr(self._tls, "input_attached", False):
             self._attach_input_desktop()
             self._tls.input_attached = True
         itype = str(msg.get("event", "")).lower()
 
-        if itype == "move":
-            if "x" in msg and "y" in msg:
-                self.move_absolute(float(msg["x"]), float(msg["y"]))
-        elif itype == "move_rel":
-            self.move_relative(float(msg.get("dx", 0)), float(msg.get("dy", 0)))
-        elif itype == "click":
-            self.mouse_button(
-                action="click",
-                button=str(msg.get("button", "left")),
-                nx=msg.get("x"),
-                ny=msg.get("y"),
-                clicks=int(msg.get("clicks", 1)),
-            )
-        elif itype == "mouse_down":
-            self.mouse_button(
-                action="down",
-                button=str(msg.get("button", "left")),
-                nx=msg.get("x"),
-                ny=msg.get("y"),
-            )
-        elif itype == "mouse_up":
-            self.mouse_button(
-                action="up",
-                button=str(msg.get("button", "left")),
-                nx=msg.get("x"),
-                ny=msg.get("y"),
-            )
-        elif itype == "scroll":
-            self.mouse_scroll(dy=int(msg.get("dy", 0)), dx=int(msg.get("dx", 0)))
-        elif itype == "text":
-            _send_unicode_text(str(msg.get("text", "")))
-        elif itype == "paste_text":
-            _paste_unicode_text(str(msg.get("text", "")))
-        elif itype == "key":
-            raw_keys = msg.get("keys")
-            if isinstance(raw_keys, list):
-                _send_vk_combo([str(k) for k in raw_keys])
-            elif isinstance(msg.get("key"), str):
-                _send_vk_combo([str(msg["key"])])
+        try:
+            if itype == "move":
+                if "x" in msg and "y" in msg:
+                    self.move_absolute(float(msg["x"]), float(msg["y"]))
+            elif itype == "move_rel":
+                dx = max(-2000.0, min(2000.0, float(msg.get("dx", 0))))
+                dy = max(-2000.0, min(2000.0, float(msg.get("dy", 0))))
+                self.move_relative(dx, dy)
+            elif itype == "click":
+                self.mouse_button(
+                    action="click",
+                    button=str(msg.get("button", "left")),
+                    nx=float(msg["x"]) if msg.get("x") is not None else None,
+                    ny=float(msg["y"]) if msg.get("y") is not None else None,
+                    clicks=max(1, min(3, int(msg.get("clicks", 1)))),
+                )
+            elif itype == "mouse_down":
+                self.mouse_button(
+                    action="down",
+                    button=str(msg.get("button", "left")),
+                    nx=float(msg["x"]) if msg.get("x") is not None else None,
+                    ny=float(msg["y"]) if msg.get("y") is not None else None,
+                )
+            elif itype == "mouse_up":
+                self.mouse_button(
+                    action="up",
+                    button=str(msg.get("button", "left")),
+                    nx=float(msg["x"]) if msg.get("x") is not None else None,
+                    ny=float(msg["y"]) if msg.get("y") is not None else None,
+                )
+            elif itype == "scroll":
+                dy = max(-20, min(20, int(msg.get("dy", 0))))
+                dx = max(-20, min(20, int(msg.get("dx", 0))))
+                self.mouse_scroll(dy=dy, dx=dx)
+            elif itype == "text":
+                _send_unicode_text(str(msg.get("text", ""))[:500])
+            elif itype == "paste_text":
+                _paste_unicode_text(str(msg.get("text", ""))[:500])
+            elif itype == "key":
+                raw_keys = msg.get("keys")
+                if isinstance(raw_keys, list):
+                    _send_vk_combo([str(k) for k in raw_keys[:5]])
+                elif isinstance(msg.get("key"), str):
+                    _send_vk_combo([str(msg["key"])])
+        except (TypeError, ValueError):
+            return

@@ -15,10 +15,53 @@ import sys
 import time
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 from PIL import Image
 
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+MAX_MACROS = 36
+MAX_IMAGE_URI_CHARS = 420_000
+HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+# Security: block system shells & script interpreters from remote macro creation/execution
+BLOCKED_EXECUTABLES = {
+    "cmd.exe",
+    "cmd",
+    "powershell.exe",
+    "powershell",
+    "pwsh.exe",
+    "pwsh",
+    "wscript.exe",
+    "cscript.exe",
+    "mshta.exe",
+    "reg.exe",
+    "regedit.exe",
+    "rundll32.exe",
+    "certutil.exe",
+    "bitsadmin.exe",
+    "msiexec.exe",
+    "schtasks.exe",
+    "net.exe",
+    "net1.exe",
+    "sc.exe",
+    "taskkill.exe",
+    "wmic.exe",
+}
+
+
+def _is_blocked_executable(path_or_cmd: str) -> bool:
+    if not path_or_cmd:
+        return False
+    base = os.path.basename(path_or_cmd.strip().strip('"')).lower()
+    return base in BLOCKED_EXECUTABLES
+
+
+def _is_safe_http_url(url: str) -> bool:
+    if not url or len(url) > 1024 or any(c in url for c in ("\r", "\n", "\t", " ")):
+        return False
+    parsed = urlparse(url)
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
 SKIP_SHORTCUT_WORDS = (
     "uninstall",
     "unins",
@@ -123,7 +166,7 @@ def _normalize_image_data_uri(image_uri: Optional[str], max_dim: int = 128) -> O
     """Validate and resize custom photo/icon data URI so macros.json stays compact & fast."""
     if not image_uri or not isinstance(image_uri, str):
         return None
-    if not image_uri.startswith("data:image/"):
+    if len(image_uri) > MAX_IMAGE_URI_CHARS or not image_uri.startswith("data:image/"):
         return None
     try:
         header, b64_part = image_uri.split(",", 1)
@@ -380,12 +423,14 @@ class MacroManager:
             slug = re.sub(r"[^a-zA-Z0-9_]+", "_", label.lower()).strip("_") or "macro"
             raw_id = f"{slug}_{int(time.time() * 1000) % 100000}"
 
+        raw_color = str(payload.get("color", "#00D4FF")).strip()
+        safe_color = raw_color if HEX_COLOR_RE.match(raw_color) else "#00D4FF"
         entry: dict[str, Any] = {
-            "id": raw_id,
+            "id": raw_id[:48],
             "label": label[:32],
             "subtitle": str(payload.get("subtitle", "")).strip()[:32],
-            "icon": str(payload.get("icon", "flash-outline")).strip() or "flash-outline",
-            "color": str(payload.get("color", "#00D4FF")).strip() or "#00D4FF",
+            "icon": str(payload.get("icon", "flash-outline")).strip()[:40] or "flash-outline",
+            "color": safe_color,
             "type": mtype,
         }
 
@@ -402,18 +447,24 @@ class MacroManager:
                 keys = [k.strip() for k in keys.replace("+", " ").split() if k.strip()]
             if not isinstance(keys, list) or not keys:
                 return False, "Укажите хотя бы одну клавишу", self.list_public_macros()
-            entry["keys"] = [str(k).strip().lower() for k in keys if str(k).strip()]
+            entry["keys"] = [str(k).strip().lower()[:16] for k in keys[:5] if str(k).strip()]
             if not entry["subtitle"]:
                 entry["subtitle"] = "+".join(k.upper() for k in entry["keys"])
         elif mtype == "app":
-            path = str(payload.get("path", "")).strip()
-            app_key = str(payload.get("app_key", "")).strip()
+            path = str(payload.get("path", "")).strip()[:320]
+            app_key = str(payload.get("app_key", "")).strip()[:40]
             if not path and not app_key:
                 return False, "Выберите приложение с ПК или укажите путь к .exe", self.list_public_macros()
+            if _is_blocked_executable(path):
+                return (
+                    False,
+                    "Запуск системных оболочек (cmd/powershell/reg) через макрос заблокирован защитой",
+                    self.list_public_macros(),
+                )
             entry["path"] = path
             entry["app_key"] = app_key
             if isinstance(payload.get("args"), list) and payload["args"]:
-                entry["args"] = [str(a) for a in payload["args"]]
+                entry["args"] = [str(a)[:120] for a in payload["args"][:10]]
             if not entry["subtitle"]:
                 entry["subtitle"] = "Приложение"
             # Auto-extract real Windows icon if user didn't pick a custom photo
@@ -423,8 +474,10 @@ class MacroManager:
                     entry["image"] = extracted
         elif mtype == "url":
             url = str(payload.get("url", "")).strip()
-            if not url.startswith(("http://", "https://")):
+            if url and not url.startswith(("http://", "https://")):
                 url = "https://" + url
+            if not _is_safe_http_url(url):
+                return False, "Некорректная ссылка (разрешены только http:// и https://)", self.list_public_macros()
             entry["url"] = url
             if not entry["subtitle"]:
                 entry["subtitle"] = "Открыть сайт"
@@ -434,11 +487,13 @@ class MacroManager:
             if not entry["subtitle"]:
                 entry["subtitle"] = "Ножницы" if entry["mode"] == "snip" else "В Pictures"
 
-        idx = next((i for i, m in enumerate(self._macros) if str(m.get("id")) == raw_id), None)
+        idx = next((i for i, m in enumerate(self._macros) if str(m.get("id")) == entry["id"]), None)
         if idx is not None:
             self._macros[idx] = entry
             msg = f"Макрос «{entry['label']}» обновлён"
         else:
+            if len(self._macros) >= MAX_MACROS:
+                return False, f"Достигнут лимит макросов ({MAX_MACROS})", self.list_public_macros()
             self._macros.append(entry)
             msg = f"Макрос «{entry['label']}» добавлен"
 
@@ -519,7 +574,9 @@ class MacroManager:
         resolved = _resolve_smart_app(app_key, explicit_path)
         if resolved:
             exe, default_args = resolved
-            cmd = [exe, *default_args, *extra_args]
+            if _is_blocked_executable(exe):
+                return False, "Запуск системной оболочки заблокирован защитой LegionLink"
+            cmd = [exe, *default_args, *extra_args[:10]]
             try:
                 subprocess.Popen(
                     cmd,
@@ -562,7 +619,7 @@ class MacroManager:
             return False, f"Ошибка создания скриншота: {exc}"
 
     def _exec_url(self, url: str, label: str) -> tuple[bool, str]:
-        if not url.startswith(("http://", "https://")):
+        if not _is_safe_http_url(url):
             return False, "URL должен начинаться с http:// или https://"
         try:
             if sys.platform == "win32":

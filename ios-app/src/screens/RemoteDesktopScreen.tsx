@@ -153,6 +153,11 @@ export const RemoteDesktopScreen: React.FC<RemoteDesktopScreenProps> = ({ onOpen
     screenWsRef.current = ws;
 
     ws.onopen = () => {
+      try {
+        ws.send(JSON.stringify({ type: 'auth', token: profile.token.trim() }));
+      } catch {
+        // ignore
+      }
       if (!closedByCleanup) setStreamState('live');
     };
 

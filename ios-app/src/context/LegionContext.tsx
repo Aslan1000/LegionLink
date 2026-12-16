@@ -70,11 +70,11 @@ export function buildWsEndpoint(
   extraQuery: Record<string, string | number> = {}
 ): string | null {
   const params = new URLSearchParams();
-  params.set('token', profile.token.trim());
   for (const [k, v] of Object.entries(extraQuery)) {
     params.set(k, String(v));
   }
   const qs = params.toString();
+  const suffix = qs ? `?${qs}` : '';
 
   if (transport === 'internet') {
     const raw = (profile.remoteUrl || '').trim().replace(/\/+$/, '');
@@ -87,16 +87,23 @@ export function buildWsEndpoint(
     } else if (!wsBase.startsWith('ws://') && !wsBase.startsWith('wss://')) {
       wsBase = 'wss://' + wsBase;
     }
-    return `${wsBase}${path}?${qs}`;
+    return `${wsBase}${path}${suffix}`;
   }
 
   const host = (profile.ip || '').trim();
   if (!host) return null;
-  if (host.startsWith('https://') || host.startsWith('wss://') || host.includes('trycloudflare.com')) {
+  if (
+    host.startsWith('https://') ||
+    host.startsWith('wss://') ||
+    host.includes('serveousercontent.com') ||
+    host.includes('serveo.net') ||
+    host.includes('trycloudflare.com') ||
+    /[a-zA-Z]/.test(host)
+  ) {
     const clean = host.replace(/^https?:\/\//i, '').replace(/^wss?:\/\//i, '').replace(/\/+$/, '');
-    return `wss://${clean}${path}?${qs}`;
+    return `wss://${clean}${path}${suffix}`;
   }
-  return `ws://${host}:${profile.port || 8765}${path}?${qs}`;
+  return `ws://${host}:${profile.port || 8765}${path}${suffix}`;
 }
 
 interface LegionContextValue {
@@ -235,7 +242,7 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const url = buildWsEndpoint(target, '/ws', transport);
       if (!url) {
         setStatus('error');
-        setErrorMessage('Укажите локальный IP или Интернет-адрес ПК (Cloudflare URL).');
+        setErrorMessage('Укажите локальный IP или Интернет-адрес ПК (Serveo URL).');
         return;
       }
 
@@ -274,6 +281,12 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (connectTimeoutRef.current) {
           clearTimeout(connectTimeoutRef.current);
           connectTimeoutRef.current = null;
+        }
+        // Authenticate via first encrypted WebSocket frame (never leaks PIN in URL/proxy logs)
+        try {
+          ws.send(JSON.stringify({ type: 'auth', token: target.token.trim() }));
+        } catch {
+          // ignore
         }
         retryCountRef.current = 0;
         setStatus('connected');
@@ -360,8 +373,8 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           }
           setErrorMessage(
             transport === 'internet'
-              ? 'Не удалось подключиться через Интернет. Убедитесь, что ПК включён и Cloudflare-туннель активен.'
-              : 'Не удалось подключиться к ПК. Проверьте Wi-Fi, IP или переключитесь на Интернет-доступ.'
+              ? 'Не удалось подключиться через Интернет. Убедитесь, что ПК включён и Интернет-туннель (Serveo) активен.'
+              : 'Не удалось подключиться к ПК по Wi-Fi. Проверьте IP или нажмите «4G / Web».'
           );
         }
       };
@@ -375,9 +388,14 @@ export const LegionProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           setErrorMessage('Неверный 6-значный PIN-токен. Отсканируйте QR-код заново.');
           return;
         }
+        if (ev.code === 4003) {
+          setStatus('error');
+          setErrorMessage('Подключение отклонено защитой Origin сервера.');
+          return;
+        }
         if (ev.code === 4029) {
           setStatus('error');
-          setErrorMessage('Слишком много неверных попыток PIN. Подождите 60 сек.');
+          setErrorMessage('Слишком много попыток PIN или активных сессий. Подождите 15–60 сек.');
           return;
         }
         if (manualCloseRef.current) {

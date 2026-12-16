@@ -104,6 +104,7 @@ def main() -> None:
     tunnel = CloudTunnelManager(
         data_dir=config_manager.data_dir,
         port=config_manager.config.port,
+        tunnel_subdomain=config_manager.config.tunnel_subdomain,
         custom_remote_url=config_manager.config.custom_remote_url,
         cloudflared_token=config_manager.config.cloudflared_token,
         on_url_change=_on_tunnel_url,

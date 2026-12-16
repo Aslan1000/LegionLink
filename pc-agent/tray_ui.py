@@ -360,12 +360,12 @@ class DashboardWindowController:
                     self.tunnel.stop()
                     self.config_manager.config.remote_access_enabled = False
                     if self.server:
-                        self.server.add_event("Интернет-туннель Cloudflare выключен")
+                        self.server.add_event("Интернет-туннель выключен")
                 else:
                     self.config_manager.config.remote_access_enabled = True
                     self.tunnel.start()
                     if self.server:
-                        self.server.add_event("Запуск Интернет-туннеля Cloudflare...")
+                        self.server.add_event("Запуск постоянного Интернет-туннеля (Serveo / резерв)...")
                 self.config_manager.save()
                 _refresh_header_toggles()
                 if self.on_menu_refresh:
@@ -475,7 +475,7 @@ class DashboardWindowController:
                 anchor="w", padx=12, pady=(1, 6)
             )
 
-            tk.Label(info_box, text="ИНТЕРНЕТ (CLOUDFLARE 4G/5G)", font=("Segoe UI", 8, "bold"), fg=DIM, bg=BG).pack(
+            tk.Label(info_box, text="ИНТЕРНЕТ (ПОСТОЯННЫЙ 4G/5G АДРЕС)", font=("Segoe UI", 8, "bold"), fg=DIM, bg=BG).pack(
                 anchor="w", padx=12
             )
             remote_lbl = tk.Label(
@@ -510,9 +510,9 @@ class DashboardWindowController:
                     return url, url, GREEN
                 st = self.tunnel.status
                 if st == "downloading":
-                    return None, "Загрузка cloudflared (~30 МБ)...", AMBER
+                    return None, "Загрузка резервного туннеля...", AMBER
                 if st == "connecting":
-                    return None, "Подключение к Cloudflare...", AMBER
+                    return None, "Подключение к Serveo (4G/5G)...", AMBER
                 if st == "error":
                     return None, f"Ошибка: {self.tunnel.last_error or 'нет сети'}", RED
                 return None, "Выключен (включите сверху)", DIM
@@ -981,7 +981,7 @@ class TrayApplication:
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Открыть LegionLink (QR / Speedtest)", _on_show_window, default=True),
             pystray.MenuItem(
-                "Доступ через Интернет (Cloudflare)",
+                "Доступ через Интернет (4G/5G)",
                 _on_toggle_remote,
                 checked=lambda _item: bool(self.tunnel and self.tunnel.is_running()),
             ),

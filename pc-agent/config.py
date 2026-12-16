@@ -53,6 +53,11 @@ def generate_pin_token() -> str:
     return f"{secrets.randbelow(900000) + 100000:06d}"
 
 
+def generate_tunnel_subdomain() -> str:
+    """Generate a stable unique Serveo subdomain (AnyDesk-style persistent ID across reboots)."""
+    return f"legion-{secrets.token_hex(5)}"
+
+
 def get_local_ip() -> str:
     """Detect the primary active LAN IPv4 address, avoiding loopback/WSL/virtual adapters."""
     # Method 1: UDP route probe (does not send any packets over the network)
@@ -118,6 +123,7 @@ class AppConfig:
     lhm_url: str = "http://127.0.0.1:8085/data.json"
     first_run_completed: bool = False
     remote_access_enabled: bool = True
+    tunnel_subdomain: str = ""
     custom_remote_url: str = ""
     cloudflared_token: str = ""
 
@@ -170,11 +176,18 @@ class ConfigManager:
                     lhm_url=str(raw.get("lhm_url", "http://127.0.0.1:8085/data.json")),
                     first_run_completed=bool(raw.get("first_run_completed", True)),
                     remote_access_enabled=bool(raw.get("remote_access_enabled", True)),
+                    tunnel_subdomain=str(raw.get("tunnel_subdomain", "")),
                     custom_remote_url=str(raw.get("custom_remote_url", "")),
                     cloudflared_token=str(raw.get("cloudflared_token", "")),
                 )
+                changed = False
                 if not cfg.token or len(cfg.token) < 6:
                     cfg.token = generate_pin_token()
+                    changed = True
+                if not cfg.tunnel_subdomain:
+                    cfg.tunnel_subdomain = generate_tunnel_subdomain()
+                    changed = True
+                if changed:
                     self.save(cfg)
                 return cfg
             except Exception:
@@ -188,6 +201,7 @@ class ConfigManager:
             device_name=socket.gethostname(),
             telemetry_interval=TELEMETRY_INTERVAL_SEC,
             first_run_completed=True,
+            tunnel_subdomain=generate_tunnel_subdomain(),
         )
         self.save(cfg)
         return cfg

@@ -13,6 +13,8 @@ import time
 from collections import defaultdict, deque
 from typing import Any, Callable, Optional
 
+from urllib.parse import urlparse
+
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
@@ -28,26 +30,116 @@ from watch_web import WATCH_HTML
 
 logger = logging.getLogger("legionlink.server")
 
+# --- Anti-DDoS & Resource Protection Limits ---
+MAX_CONTROL_CLIENTS = 5
+MAX_SCREEN_CLIENTS = 2
+MAX_CONNECTIONS_PER_IP = 4
+MAX_WS_MSG_BYTES = 512_000      # 512 KB (allows custom macro photos, blocks RAM flood)
+MAX_SCREEN_MSG_BYTES = 16_384   # 16 KB (input & config only)
+
+
+def _safe_int(val: Any, default: int, lo: int, hi: int) -> int:
+    try:
+        n = int(val)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, n))
+
 
 class AuthRateLimiter:
-    """Simple per-IP brute-force protection for the 6-digit PIN."""
+    """Per-IP + global progressive brute-force protection for the 6-digit PIN."""
 
-    def __init__(self, max_failures: int = 10, window_sec: float = 60.0) -> None:
-        self.max_failures = max_failures
+    def __init__(self, max_ip_failures: int = 5, window_sec: float = 120.0) -> None:
+        self.max_ip_failures = max_ip_failures
         self.window_sec = window_sec
-        self._failures: dict[str, list[float]] = defaultdict(list)
+        self._lock = threading.Lock()
+        self._ip_failures: dict[str, list[float]] = defaultdict(list)
+        self._global_failures: list[float] = []
+        self._global_lock_until: float = 0.0
+
+    def _prune(self, now: float) -> None:
+        cutoff = now - self.window_sec
+        self._global_failures = [t for t in self._global_failures if t > cutoff]
+        for ip in list(self._ip_failures.keys()):
+            recent = [t for t in self._ip_failures[ip] if t > cutoff]
+            if recent:
+                self._ip_failures[ip] = recent
+            else:
+                self._ip_failures.pop(ip, None)
+
+    def retry_after(self, client_ip: str) -> int:
+        """Return seconds remaining if blocked, or 0 if allowed."""
+        now = time.monotonic()
+        with self._lock:
+            self._prune(now)
+            if now < self._global_lock_until:
+                return max(1, int(self._global_lock_until - now))
+            ip_list = self._ip_failures.get(client_ip, [])
+            if len(ip_list) >= self.max_ip_failures:
+                oldest = ip_list[0]
+                return max(1, int(self.window_sec - (now - oldest)))
+            return 0
 
     def is_blocked(self, client_ip: str) -> bool:
-        now = time.monotonic()
-        recent = [t for t in self._failures[client_ip] if (now - t) < self.window_sec]
-        self._failures[client_ip] = recent
-        return len(recent) >= self.max_failures
+        return self.retry_after(client_ip) > 0
 
-    def record_failure(self, client_ip: str) -> None:
-        self._failures[client_ip].append(time.monotonic())
+    def record_failure(self, client_ip: str) -> int:
+        """Record a failed PIN attempt and return global lockout seconds if triggered."""
+        now = time.monotonic()
+        with self._lock:
+            self._prune(now)
+            self._ip_failures[client_ip].append(now)
+            self._global_failures.append(now)
+            g_count = len(self._global_failures)
+            lock_sec = 0
+            if g_count >= 15:
+                lock_sec = 300
+            elif g_count >= 10:
+                lock_sec = 60
+            elif g_count >= 5:
+                lock_sec = 15
+            if lock_sec > 0:
+                self._global_lock_until = max(self._global_lock_until, now + lock_sec)
+            return lock_sec
 
     def reset(self, client_ip: str) -> None:
-        self._failures.pop(client_ip, None)
+        with self._lock:
+            self._ip_failures.pop(client_ip, None)
+
+
+class CommandRateLimiter:
+    """Per-session sliding-window rate limiter to stop command/macro/scan floods."""
+
+    def __init__(self) -> None:
+        self._all_cmds: deque[float] = deque()
+        self._heavy_cmds: deque[float] = deque()
+        self._last_scan: float = 0.0
+
+    def allow(self, action: str) -> tuple[bool, str]:
+        now = time.monotonic()
+
+        # General flood protection: max 20 commands per 2 seconds
+        while self._all_cmds and (now - self._all_cmds[0]) > 2.0:
+            self._all_cmds.popleft()
+        if len(self._all_cmds) >= 20:
+            return False, "Слишком много команд (лимит защиты от флуда)"
+        self._all_cmds.append(now)
+
+        # Heavy actions (launching apps / writing disk / shutdown): max 4 per 5 seconds
+        if action in ("run_macro", "save_macro", "delete_macro", "system_shutdown", "system_sleep"):
+            while self._heavy_cmds and (now - self._heavy_cmds[0]) > 5.0:
+                self._heavy_cmds.popleft()
+            if len(self._heavy_cmds) >= 4:
+                return False, "Подождите пару секунд перед следующим запуском"
+            self._heavy_cmds.append(now)
+
+        # Disk-heavy Start Menu app scanner: max once per 5 seconds
+        if action == "list_installed_apps":
+            if (now - self._last_scan) < 5.0:
+                return False, "Сканирование приложений доступно раз в 5 сек"
+            self._last_scan = now
+
+        return True, ""
 
 
 class LegionLinkServer:
@@ -82,13 +174,13 @@ class LegionLinkServer:
         self._stop_event = asyncio.Event()
         self.add_event("Сервер LegionLink инициализирован")
 
-        self.app = FastAPI(title="LegionLink PC Agent", version="1.2.0", docs_url=None, redoc_url=None)
+        self.app = FastAPI(title="LegionLink PC Agent", version="1.3.0", docs_url=None, redoc_url=None)
         self.app.add_middleware(
             CORSMiddleware,
             allow_origins=["*"],
-            allow_credentials=True,
+            allow_credentials=False,
             allow_methods=["GET", "POST"],
-            allow_headers=["*"],
+            allow_headers=["Content-Type"],
         )
         self._register_routes()
 
@@ -126,18 +218,46 @@ class LegionLinkServer:
         with self._state_lock:
             return self._last_telemetry
 
-    @staticmethod
-    def _extract_client_info(websocket: WebSocket) -> tuple[str, str]:
-        """Return (display_ip, transport_label ['Интернет (Cloudflare)' | 'Wi-Fi (LAN)'])."""
+    def _extract_client_info(self, websocket: WebSocket) -> tuple[str, str]:
+        """Return (real_client_ip, transport_label). Only trusts proxy headers from localhost tunnel."""
         headers = {k.lower(): v for k, v in websocket.headers.items()}
-        cf_ip = headers.get("cf-connecting-ip")
-        xff = headers.get("x-forwarded-for", "").split(",")[0].strip()
         peer_ip = websocket.client.host if websocket.client else "unknown"
-        if cf_ip:
-            return cf_ip, "Интернет (Cloudflare)"
-        if xff and peer_ip in ("127.0.0.1", "::1"):
-            return xff, "Интернет (Туннель)"
+        if peer_ip in ("127.0.0.1", "::1"):
+            cf_ip = headers.get("cf-connecting-ip", "").strip()
+            xff = headers.get("x-forwarded-for", "").split(",")[0].strip()
+            if cf_ip:
+                return cf_ip, "Интернет (Cloudflare)"
+            if xff:
+                prov = self.tunnel.provider if self.tunnel else ""
+                lbl = "Интернет (Serveo)" if prov == "serveo" else "Интернет (Туннель)"
+                return xff, lbl
         return peer_ip, "Wi-Fi (LAN)"
+
+    @staticmethod
+    def _is_origin_allowed(websocket: WebSocket) -> bool:
+        """Prevent Cross-Site WebSocket Hijacking (CSWSH) from arbitrary web pages.
+        Native mobile/watch clients omit Origin; browser /watch must match the request Host.
+        """
+        origin = websocket.headers.get("origin")
+        if not origin:
+            return True
+        try:
+            parsed = urlparse(origin)
+            origin_host = (parsed.hostname or "").lower()
+            req_host = (websocket.headers.get("host") or "").split(":")[0].lower()
+            if not origin_host:
+                return False
+            if origin_host in ("localhost", "127.0.0.1"):
+                return True
+            return bool(req_host and origin_host == req_host)
+        except Exception:
+            return False
+
+    def _count_ip_connections(self, ip: str) -> int:
+        with self._state_lock:
+            ctrl = sum(1 for m in self._client_meta.values() if m.get("ip") == ip)
+            scr = sum(1 for s in self._screen_sessions.values() if s.get("ip") == ip)
+            return ctrl + scr
 
     def _register_routes(self) -> None:
         @self.app.on_event("startup")
@@ -158,14 +278,21 @@ class LegionLinkServer:
             self.clients.clear()
 
         @self.app.get("/api/ping")
-        async def api_ping() -> dict[str, Any]:
-            return {
+        async def api_ping(request: Request) -> dict[str, Any]:
+            peer = request.client.host if request.client else ""
+            via_tunnel = peer in ("127.0.0.1", "::1") and bool(
+                request.headers.get("x-forwarded-for") or request.headers.get("cf-connecting-ip")
+            )
+            data: dict[str, Any] = {
                 "service": "LegionLink",
                 "status": "ok",
                 "host": self.config_manager.config.device_name or socket.gethostname(),
-                "ip": get_local_ip(),
-                "version": "1.2.0",
+                "version": "1.3.0",
             }
+            # Only disclose internal LAN IP to local Wi-Fi clients, not external Internet scanners
+            if not via_tunnel:
+                data["ip"] = get_local_ip()
+            return data
 
         @self.app.get("/watch", response_class=HTMLResponse)
         async def watch_web_ui() -> HTMLResponse:
@@ -184,28 +311,45 @@ class LegionLinkServer:
 
         @self.app.websocket("/ws")
         async def ws_endpoint(websocket: WebSocket) -> None:
-            client_ip = websocket.client.host if websocket.client else "unknown"
-            if self.rate_limiter.is_blocked(client_ip):
-                await websocket.close(code=4029, reason="Too many failed PIN attempts. Wait 60s.")
+            if not self._is_origin_allowed(websocket):
+                self.add_event("🛡 Заблокирован чужой Origin (CSWSH)")
+                await websocket.close(code=4003, reason="Forbidden origin")
+                return
+
+            disp_ip, transport_lbl = self._extract_client_info(websocket)
+            wait_sec = self.rate_limiter.retry_after(disp_ip)
+            if wait_sec > 0:
+                await websocket.close(code=4029, reason=f"Too many failed PIN attempts. Wait {wait_sec}s.")
+                return
+
+            if len(self.clients) >= MAX_CONTROL_CLIENTS or self._count_ip_connections(disp_ip) >= MAX_CONNECTIONS_PER_IP:
+                self.add_event(f"🛡 Лимит подключений превышен ({disp_ip})")
+                await websocket.close(code=4029, reason="Too many active connections")
                 return
 
             await websocket.accept()
 
-            # Authenticate via query param ?token=XXXXXX or first auth message
+            # Authenticate via first auth message (preferred) or query param ?token=XXXXXX
             query_token = websocket.query_params.get("token")
             authenticated = self._verify_token(query_token)
 
             if not authenticated:
                 try:
                     raw = await asyncio.wait_for(websocket.receive_text(), timeout=8.0)
-                    msg = json.loads(raw)
-                    if msg.get("type") == "auth" and self._verify_token(msg.get("token")):
-                        authenticated = True
+                    if len(raw.encode("utf-8")) > 4096:
+                        authenticated = False
+                    else:
+                        msg = json.loads(raw)
+                        if isinstance(msg, dict) and msg.get("type") == "auth" and self._verify_token(msg.get("token")):
+                            authenticated = True
                 except Exception:
                     authenticated = False
 
             if not authenticated:
-                self.rate_limiter.record_failure(client_ip)
+                lock_sec = self.rate_limiter.record_failure(disp_ip)
+                self.add_event(
+                    f"🛡 Неверный PIN от {disp_ip}" + (f" (блок {lock_sec}с)" if lock_sec else "")
+                )
                 try:
                     await websocket.send_json({
                         "type": "error",
@@ -217,8 +361,8 @@ class LegionLinkServer:
                 await websocket.close(code=4001, reason="Unauthorized")
                 return
 
-            self.rate_limiter.reset(client_ip)
-            disp_ip, transport_lbl = self._extract_client_info(websocket)
+            self.rate_limiter.reset(disp_ip)
+            cmd_limiter = CommandRateLimiter()
             ws_key = id(websocket)
             self.clients.add(websocket)
             with self._state_lock:
@@ -228,14 +372,14 @@ class LegionLinkServer:
                     "connected_at": datetime.datetime.now().strftime("%H:%M:%S"),
                     "last_action": "Подключён",
                 }
-            self.add_event(f"Подключился iPhone ({disp_ip} • {transport_lbl})")
+            self.add_event(f"Подключился клиент ({disp_ip} • {transport_lbl})")
             logger.info("Client connected from %s (%s) (total=%d)", disp_ip, transport_lbl, len(self.clients))
 
             try:
                 # Send initial hello + macros + remote_url + immediate telemetry snapshot
                 await websocket.send_json({
                     "type": "hello",
-                    "version": "1.1.0",
+                    "version": "1.3.0",
                     "host": self.config_manager.config.device_name or socket.gethostname(),
                     "remote_url": self.tunnel.get_public_url() if self.tunnel else None,
                     "macros": self.macros.list_public_macros(),
@@ -253,6 +397,10 @@ class LegionLinkServer:
 
                 while True:
                     raw_text = await websocket.receive_text()
+                    if len(raw_text.encode("utf-8")) > MAX_WS_MSG_BYTES:
+                        self.add_event(f"🛡 Слишком большой пакет от {disp_ip}")
+                        await websocket.close(code=1009, reason="Message too big")
+                        break
                     try:
                         payload = json.loads(raw_text)
                     except json.JSONDecodeError:
@@ -263,37 +411,65 @@ class LegionLinkServer:
                         })
                         continue
 
-                    await self._handle_client_message(websocket, payload)
+                    if not isinstance(payload, dict):
+                        continue
+                    await self._handle_client_message(websocket, payload, cmd_limiter)
 
             except WebSocketDisconnect:
                 pass
             except Exception as exc:
-                logger.warning("WebSocket error for %s: %s", client_ip, exc)
+                logger.warning("WebSocket error for %s: %s", disp_ip, exc)
             finally:
                 self.clients.discard(websocket)
                 with self._state_lock:
                     meta = self._client_meta.pop(ws_key, None)
                 if meta:
                     self.add_event(f"Отключился клиент ({meta['ip']})")
-                logger.info("Client disconnected: %s (total=%d)", client_ip, len(self.clients))
+                logger.info("Client disconnected: %s (total=%d)", disp_ip, len(self.clients))
 
         @self.app.websocket("/ws/screen")
         async def ws_screen_endpoint(websocket: WebSocket) -> None:
             """Dedicated AnyDesk-style Remote Desktop screen stream & input channel."""
-            client_ip = websocket.client.host if websocket.client else "unknown"
-            if self.rate_limiter.is_blocked(client_ip):
-                await websocket.close(code=4029, reason="Too many failed PIN attempts.")
+            if not self._is_origin_allowed(websocket):
+                await websocket.close(code=4003, reason="Forbidden origin")
+                return
+
+            scr_ip, scr_transport = self._extract_client_info(websocket)
+            wait_sec = self.rate_limiter.retry_after(scr_ip)
+            if wait_sec > 0:
+                await websocket.close(code=4029, reason=f"Too many failed PIN attempts. Wait {wait_sec}s.")
+                return
+
+            if (
+                self.get_screen_clients_count() >= MAX_SCREEN_CLIENTS
+                or self._count_ip_connections(scr_ip) >= MAX_CONNECTIONS_PER_IP
+            ):
+                self.add_event(f"🛡 Лимит AnyDesk-сессий ({scr_ip})")
+                await websocket.close(code=4029, reason="Too many active screen sessions")
                 return
 
             await websocket.accept()
             query_token = websocket.query_params.get("token")
-            if not self._verify_token(query_token):
-                self.rate_limiter.record_failure(client_ip)
+            authenticated = self._verify_token(query_token)
+            if not authenticated:
+                try:
+                    raw = await asyncio.wait_for(websocket.receive_text(), timeout=8.0)
+                    if len(raw.encode("utf-8")) <= 4096:
+                        msg = json.loads(raw)
+                        if isinstance(msg, dict) and msg.get("type") == "auth" and self._verify_token(msg.get("token")):
+                            authenticated = True
+                except Exception:
+                    authenticated = False
+
+            if not authenticated:
+                lock_sec = self.rate_limiter.record_failure(scr_ip)
+                self.add_event(
+                    f"🛡 Неверный PIN (Экран) от {scr_ip}" + (f" (блок {lock_sec}с)" if lock_sec else "")
+                )
                 await websocket.close(code=4001, reason="Unauthorized")
                 return
 
-            self.rate_limiter.reset(client_ip)
-            scr_ip, scr_transport = self._extract_client_info(websocket)
+            self.rate_limiter.reset(scr_ip)
             scr_key = id(websocket)
             with self._state_lock:
                 self._screen_sessions[scr_key] = {
@@ -304,10 +480,10 @@ class LegionLinkServer:
             self.add_event(f"Открыт AnyDesk-экран ({scr_ip} • {scr_transport})")
             raw_mode = websocket.query_params.get("raw", "0") == "1"
             state: dict[str, Any] = {
-                "fps": max(2, min(60, int(websocket.query_params.get("fps", "30")))),
-                "quality": max(25, min(90, int(websocket.query_params.get("quality", "52")))),
-                "width": max(360, min(1600, int(websocket.query_params.get("width", "860")))),
-                "monitor": max(1, int(websocket.query_params.get("monitor", "1"))),
+                "fps": _safe_int(websocket.query_params.get("fps"), 30, 2, 60),
+                "quality": _safe_int(websocket.query_params.get("quality"), 52, 25, 90),
+                "width": _safe_int(websocket.query_params.get("width"), 860, 360, 1600),
+                "monitor": _safe_int(websocket.query_params.get("monitor"), 1, 1, 8),
                 "paused": False,
                 "cursor": True,
             }
@@ -385,6 +561,9 @@ class LegionLinkServer:
                 try:
                     while not closed_event.is_set():
                         raw = await websocket.receive_text()
+                        if len(raw.encode("utf-8")) > MAX_SCREEN_MSG_BYTES:
+                            await websocket.close(code=1009, reason="Message too big")
+                            break
                         if raw == "R":
                             in_flight = max(0, in_flight - 1)
                             credit_event.set()
@@ -393,6 +572,8 @@ class LegionLinkServer:
                             msg = json.loads(raw)
                         except json.JSONDecodeError:
                             continue
+                        if not isinstance(msg, dict):
+                            continue
 
                         mtype = msg.get("type")
                         if mtype == "ready":
@@ -400,13 +581,13 @@ class LegionLinkServer:
                             credit_event.set()
                         elif mtype == "config":
                             if "fps" in msg:
-                                state["fps"] = max(2, min(60, int(msg["fps"])))
+                                state["fps"] = _safe_int(msg["fps"], state["fps"], 2, 60)
                             if "quality" in msg:
-                                state["quality"] = max(25, min(90, int(msg["quality"])))
+                                state["quality"] = _safe_int(msg["quality"], state["quality"], 25, 90)
                             if "width" in msg:
-                                state["width"] = max(360, min(1600, int(msg["width"])))
+                                state["width"] = _safe_int(msg["width"], state["width"], 360, 1600)
                             if "monitor" in msg:
-                                state["monitor"] = max(1, int(msg["monitor"]))
+                                state["monitor"] = _safe_int(msg["monitor"], state["monitor"], 1, 8)
                             if "paused" in msg:
                                 state["paused"] = bool(msg["paused"])
                             if "cursor" in msg:
@@ -478,7 +659,12 @@ class LegionLinkServer:
         for ws in stale:
             self.clients.discard(ws)
 
-    async def _handle_client_message(self, websocket: WebSocket, msg: dict[str, Any]) -> None:
+    async def _handle_client_message(
+        self,
+        websocket: WebSocket,
+        msg: dict[str, Any],
+        cmd_limiter: Optional[CommandRateLimiter] = None,
+    ) -> None:
         mtype = msg.get("type")
 
         if mtype == "ping":
@@ -488,8 +674,8 @@ class LegionLinkServer:
         if mtype != "command":
             return
 
-        cmd_id = msg.get("id", "")
-        action = str(msg.get("action", "")).strip()
+        cmd_id = str(msg.get("id", ""))[:64]
+        action = str(msg.get("action", "")).strip()[:48]
         params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
 
         # Verify command-level PIN token as well (mandatory on every control command)
@@ -503,6 +689,18 @@ class LegionLinkServer:
                 "message": "Токен команды недействителен (PIN был изменён?)",
             })
             return
+
+        if cmd_limiter is not None:
+            allowed, limit_msg = cmd_limiter.allow(action)
+            if not allowed:
+                await websocket.send_json({
+                    "type": "ack",
+                    "id": cmd_id,
+                    "action": action,
+                    "ok": False,
+                    "message": limit_msg,
+                })
+                return
 
         ok, text, extra = await asyncio.to_thread(self._dispatch_command, action, params)
         if action not in ("refresh_telemetry", "get_macros", "list_installed_apps"):
@@ -555,18 +753,18 @@ class LegionLinkServer:
 
         # --- Audio & Media ---
         if action == "volume_set":
-            level = int(params.get("level", 50))
+            level = _safe_int(params.get("level"), 50, 0, 100)
             ok, msg, new_lvl = self.system.set_volume(level)
             return ok, msg, {"volume": new_lvl}
 
         if action == "volume_up":
-            step = int(params.get("step", 5))
-            ok, msg, new_lvl = self.system.volume_step(abs(step))
+            step = _safe_int(params.get("step"), 5, 1, 25)
+            ok, msg, new_lvl = self.system.volume_step(step)
             return ok, msg, {"volume": new_lvl}
 
         if action == "volume_down":
-            step = int(params.get("step", 5))
-            ok, msg, new_lvl = self.system.volume_step(-abs(step))
+            step = _safe_int(params.get("step"), 5, 1, 25)
+            ok, msg, new_lvl = self.system.volume_step(-step)
             return ok, msg, {"volume": new_lvl}
 
         if action == "volume_mute":
@@ -595,7 +793,7 @@ class LegionLinkServer:
             return ok, msg, None
 
         if action == "system_shutdown":
-            delay = int(params.get("delay_seconds", 1800))
+            delay = _safe_int(params.get("delay_seconds"), 1800, 10, 86400)
             ok, msg = self.system.schedule_shutdown(delay)
             return ok, msg, {"delay_seconds": delay}
 

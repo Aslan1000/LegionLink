@@ -167,7 +167,7 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onConnected }) => 
     const cleanPort = parseInt(port.trim(), 10) || 8765;
 
     if (!cleanIp && !cleanRemote) {
-      showToast('Введите локальный IP или Интернет-адрес (Cloudflare URL)', false);
+      showToast('Введите локальный IP или Интернет-адрес (Serveo URL)', false);
       return;
     }
     if (cleanToken.length < 6) {
@@ -390,20 +390,39 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onConnected }) => 
                             <Pressable
                               onPress={() => {
                                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-                                connect({ ...pc, mode: 'auto' });
+                                if (isConnectingHere) {
+                                  disconnect();
+                                } else {
+                                  connect({ ...pc, mode: 'auto' });
+                                }
                               }}
-                              disabled={isConnectingHere}
                               style={[styles.quickReconnectBtn, { flex: 1 }]}
                             >
                               {isConnectingHere ? (
-                                <ActivityIndicator size="small" color={COLORS.cyan} />
+                                <>
+                                  <ActivityIndicator size="small" color={COLORS.cyan} />
+                                  <Text style={styles.quickReconnectText}>Отмена</Text>
+                                </>
                               ) : (
                                 <>
                                   <Ionicons name="flash-outline" size={16} color={COLORS.cyan} />
-                                  <Text style={styles.quickReconnectText}>Подключить</Text>
+                                  <Text style={styles.quickReconnectText}>Авто</Text>
                                 </>
                               )}
                             </Pressable>
+
+                            {pc.ip ? (
+                              <Pressable
+                                onPress={() => {
+                                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                                  connect({ ...pc, mode: 'lan' });
+                                }}
+                                style={styles.quickReconnectBtn}
+                              >
+                                <Ionicons name="wifi-outline" size={15} color={COLORS.cyan} />
+                                <Text style={styles.quickReconnectText}>Wi-Fi</Text>
+                              </Pressable>
+                            ) : null}
 
                             {pc.remoteUrl ? (
                               <Pressable
@@ -414,7 +433,7 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onConnected }) => 
                                 style={styles.webQuickBtn}
                               >
                                 <Ionicons name="globe-outline" size={15} color={COLORS.green} />
-                                <Text style={styles.webQuickText}>4G / Web</Text>
+                                <Text style={styles.webQuickText}>4G</Text>
                               </Pressable>
                             ) : null}
                           </>
@@ -497,7 +516,7 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onConnected }) => 
               </View>
             )}
             <Text style={styles.hintText}>
-              Новый ПК автоматически сохранится в раздел «Мои ПК» вместе с Wi-Fi и Cloudflare Интернет-адресом.
+              Новый ПК автоматически сохранится в раздел «Мои ПК» вместе с Wi-Fi и постоянным Интернет-адресом.
             </Text>
           </View>
         )}
@@ -544,11 +563,11 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onConnected }) => 
               })}
             </View>
 
-            <Text style={styles.inputLabel}>ИНТЕРНЕТ-АДРЕС (CLOUDFLARE / 4G / 5G)</Text>
+            <Text style={styles.inputLabel}>ИНТЕРНЕТ-АДРЕС (SERVEO / 4G / 5G)</Text>
             <TextInput
               value={remoteUrl}
               onChangeText={setRemoteUrl}
-              placeholder="https://xxxx.trycloudflare.com"
+              placeholder="https://legion-xxxx.serveousercontent.com"
               placeholderTextColor={COLORS.textMuted}
               autoCapitalize="none"
               autoCorrect={false}
